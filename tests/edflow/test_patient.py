@@ -54,3 +54,10 @@ def test_patience_only_low_acuity():
     generator = PatientGenerator(EDConfig.default(), random.Random(11))
     patients = [generator.make(i, float(i)) for i in range(5000)]
     assert all(p.patience is None for p in patients if p.level in {Level.L1, Level.L2, Level.L3A, Level.L3B})
+
+
+def test_unstable_never_uhcd():
+    generator = PatientGenerator(EDConfig.default(), random.Random(3))
+    patients = [generator.make(i, float(i)) for i in range(50000)]
+    assert any(not p.stable and p.level is Level.L3A for p in patients)
+    assert all(p.outcome != "uhcd" for p in patients if not p.stable)

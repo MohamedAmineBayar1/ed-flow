@@ -48,7 +48,7 @@ class PatientGenerator:
             outcome = "home"
         else:
             destinations = probabilities.admitted_outcomes[level]
-            if level is Level.L2 and not stable:
+            if not stable:
                 destinations = {key: value for key, value in destinations.items() if key != "uhcd"}
             outcome = self.rng.choices(list(destinations), weights=list(destinations.values()), k=1)[0]
 
