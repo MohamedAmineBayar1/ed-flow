@@ -1,64 +1,307 @@
-import math, random, simpy
+"""Steppable SimPy model of the emergency department (§4.2).
+
+`EDSimulation` owns the clock, the pools, the random streams, arrivals, shift
+changes and the state snapshot. The per-patient phases (registration, triage,
+SAUV / box / fast track, tests, disposition) live in `edflow.sim.flow`.
+"""
+
+import dataclasses
+import random
+from collections import deque
+from statistics import fmean
+
+import simpy
+
 from edflow.model.arrivals import arrival_rate_per_hour
-from edflow.model.patient import PatientGenerator,PatientRecord
-from edflow.model.triage import Level
-from edflow.sim.events import Event,EventLog
-from edflow.sim.beds import BedPool
-from edflow.sim.state import EDState,WaitingInfo,UNITS
+from edflow.model.patient import Patient, PatientGenerator, PatientRecord
+from edflow.model.triage import Level, TARGET_MIN
+from edflow.params import EDConfig, Mix
+from edflow.policy.base import Policy
 from edflow.policy.fixed import FixedRulesPolicy
+from edflow.scenarios import Scenario
+from edflow.sim import flow
+from edflow.sim.beds import BedPool
+from edflow.sim.events import Event, EventLog
+from edflow.sim.state import UNITS, EDState, WaitingInfo
+
+DAY_START_H, NIGHT_START_H = 7, 19
+RECENT_MIN = 60  # window of the "recent" indicators in the snapshot
+
+
+def apply_overrides(config: EDConfig, scenario: Scenario | None) -> EDConfig:
+    """Return `config` with the scenario's capacity and staff overrides applied."""
+    if scenario is None:
+        return config
+    return dataclasses.replace(
+        config,
+        capacities=dataclasses.replace(config.capacities, **scenario.capacity_overrides),
+        staff=dataclasses.replace(config.staff, **scenario.staff_overrides),
+    )
+
+
+def is_day(t: float) -> bool:
+    return DAY_START_H <= (t // 60) % 24 < NIGHT_START_H
+
+
 class EDSimulation:
- def __init__(self,config,scenario,policy,seed):
-  self.config=config; self.scenario=scenario; self.env=simpy.Environment(); self.log=EventLog(); self.records={}; self._cursor=0
-  self.arrng=random.Random(seed); self.rng=random.Random(seed+0x5eed); self.gen=PatientGenerator(config,self.arrng); self.policy=policy or FixedRulesPolicy(config,random.Random(seed+100))
-  c=config.capacities; st=config.staff; co=scenario.capacity_overrides if scenario else {}; so=scenario.staff_overrides if scenario else {}
-  self.pools={n:BedPool(self.env,n,co.get(n,getattr(c,n,0))) for n in ('registration','sauv','box','fast_track','obs')}
-  self.triage=BedPool(self.env,'triage',0); self.doctors=BedPool(self.env,'doctors',0); self.faststaff=BedPool(self.env,'faststaff',0)
-  self._shift(0); self._unit_counts={u:0 for u in UNITS}; self._arrivals=[]; self.env.process(self._arrival_loop())
- @property
- def now(self): return self.env.now
- def _shift(self,t):
-  night=(int(t)//60)%24<7 or (int(t)//60)%24>=19; so=self.scenario.staff_overrides if self.scenario else {}; ca=self.scenario.capacity_overrides if self.scenario else {}
-  self.triage.capacity=ca.get('triage_night' if night else 'triage_day',so.get('triage_night' if night else 'triage_day',getattr(self.config.capacities,'triage_night' if night else 'triage_day')))
-  self.doctors.capacity=so.get('doctors_night' if night else 'doctors_day',getattr(self.config.staff,'doctors_night' if night else 'doctors_day'))
- def _emit(self,kind,pid,**data): self.log.emit(Event(self.now,kind,pid,data))
- def _enter(self,pid,unit):
-  r=self.records[pid]; r.units.append((unit,self.now,None)); self._unit_counts[unit]+=1; self._emit('unit_enter',pid,unit=unit)
- def _leave(self,pid,unit):
-  r=self.records[pid]
-  for i in range(len(r.units)-1,-1,-1):
-   u,a,b=r.units[i]
-   if u==unit and b is None: r.units[i]=(u,a,self.now); break
-  self._unit_counts[unit]-=1; self._emit('unit_exit',pid,unit=unit)
- def _arrival_loop(self):
-  pid=0
-  while True:
-   h=(int(self.now)//60)%24; self._shift(self.now); mult=(self.scenario.arrival_multiplier*self.scenario.hourly_multiplier.get(h,1)) if self.scenario else 1
-   rate=arrival_rate_per_hour(h,self.config,mult)/60
-   dt=self.arrng.expovariate(rate) if rate>0 else 60
-   yield self.env.timeout(min(dt,60-(self.now%60)))
-   if dt < 60-(self.now%60)+1e-8:
-    p=self.gen.make(pid,self.now,self.scenario.mix if self.scenario else None); self.records[pid]=PatientRecord(p); self._arrivals.append(self.now); self._emit('arrival',pid,level=p.level.value); self.env.process(self._patient(pid)); pid+=1
- def _patient(self,pid):
-  p=self.records[pid].patient; r=self.records[pid]
-  if p.level is Level.L1:
-   self._enter(pid,'SAUV'); yield from self._care(pid,'SAUV'); return
-  yield self.pools['registration'].request(pid,lambda x:0); self._enter(pid,'REG'); yield self.env.timeout(self.rng.triangular(*self.config.durations.registration)); self._leave(pid,'REG'); self.pools['registration'].release(pid)
-  q=self.triage.request(pid,lambda x:0); r.triage_start=self.now; self._enter(pid,'TRIAGE'); yield q; yield self.env.timeout(self.rng.triangular(*self.config.durations.triage)); self._leave(pid,'TRIAGE'); self.triage.release(pid); r.triage_end=self.now
-  decision=self.policy.on_arrival(p,self.snapshot()); unit=decision.placement; self._enter(pid,unit); self._emit('placement',pid,placement=unit)
-  if unit=='FAST_TRACK':
-   yield self.pools['fast_track'].request(pid,lambda x:0); yield self.faststaff.request(pid,lambda x:0); r.doctor_first=self.now; yield self.env.timeout(self.rng.triangular(*self.config.durations.fast_track)); self.faststaff.release(pid); self.pools['fast_track'].release(pid); self._leave(pid,unit)
-  else: yield from self._care(pid,unit)
-  r.departed=self.now; self._emit('departure',pid)
- def _care(self,pid,unit):
-  r=self.records[pid]; p=r.patient; bed=self.pools[unit.lower()]; yield bed.request(pid,lambda x:0); yield self.doctors.request(pid,lambda x:0); r.doctor_first=self.now
-  self._emit('doctor_start',pid,unit=unit); yield self.env.timeout(self.rng.lognormvariate(math.log(self.config.durations.consult_mean)-self.config.durations.consult_sigma**2/2,self.config.durations.consult_sigma)); self.doctors.release(pid); bed.release(pid); self._leave(pid,unit)
- def step(self,until):
-  start=len(self.log.all); self.env.run(until=until); return self.log.since(start)
- def snapshot(self):
-  waiting=[]
-  for pid,r in self.records.items():
-   if r.triage_start is None and r.patient.level is not Level.L1: waiting.append(WaitingInfo(pid,r.patient.level,'triage',self.now-r.patient.arrival,r.patient.stable,r.patient.simple_case,False))
-  occ={u:(self._unit_counts[u],getattr(self.config.capacities,u.lower(),0)) for u in UNITS}
-  return EDState(self.now,(int(self.now)//60)%24,occ,tuple(waiting),(),0.,sum(self.now-60<=x<=self.now for x in self._arrivals),{}, {},(),False,0)
-def run_simulation(config,scenario=None,policy=None,seed=1):
- sim=EDSimulation(config,scenario,policy,seed); sim.step(config.sim.days*1440); return sim
+    def __init__(self, config: EDConfig, scenario: Scenario | None, policy: Policy | None, seed: int):
+        self.scenario = scenario
+        self.config = apply_overrides(config, scenario)
+        self.seed = seed
+        self.env = simpy.Environment()
+        self.log = EventLog()
+        self.records: dict[int, PatientRecord] = {}
+        self._cursor = 0
+
+        # Independent streams (common random numbers): the arrival stream draws every
+        # arrival time and patient attribute and nothing else, so the same seed gives the
+        # same patients whatever the policy does. Routing randomness goes to the policy.
+        self.arrival_rng = random.Random(f"{seed}:arrivals")
+        self.burst_rng = random.Random(f"{seed}:bursts")
+        self.service_rng = random.Random(f"{seed}:service")
+        self.routing_rng = random.Random(f"{seed}:routing")
+        self.policy = policy if policy is not None else FixedRulesPolicy(self.config)
+        if hasattr(self.policy, "rng"):
+            self.policy.rng = self.routing_rng
+        self._generator = PatientGenerator(self.config, self.arrival_rng)
+        self._burst_generator = PatientGenerator(self.config, self.burst_rng)
+
+        caps, staff = self.config.capacities, self.config.staff
+        env = self.env
+        self.registration = BedPool(env, "REG", caps.registration)
+        self.triage_nurses = BedPool(env, "TRIAGE", 0)
+        self.doctors = BedPool(env, "DOCTORS", 0)
+        self.fast_track_staff = BedPool(env, "FAST_TRACK_STAFF", staff.fast_track_staff)
+        self.beds = {
+            "SAUV": BedPool(env, "SAUV", caps.sauv),
+            "BOX": BedPool(env, "BOX", caps.box),
+            "FAST_TRACK": BedPool(env, "FAST_TRACK", caps.fast_track),
+            "OBS": BedPool(env, "OBS", caps.obs),
+        }
+        self._apply_shift()
+
+        self._next_id = 0
+        self._unit_count = {u: 0 for u in UNITS}
+        self._stage: dict[int, str] = {}  # patient -> waiting stage
+        self._arrivals: deque[float] = deque()
+        self._triage_delays: deque[tuple[float, float]] = deque()  # (triage start, delay)
+        self._doctor_delays: deque[tuple[float, Level, float]] = deque()  # (doctor_first, level, delay)
+        self._version = 0
+        self._snap_key: tuple | None = None
+        self._snap: EDState | None = None
+
+        env.process(self._shift_loop())
+        env.process(self._arrival_loop())
+        for start, count, level in (scenario.bursts if scenario else ()):
+            env.process(self._burst(start, count, level))
+
+    # --- public API ------------------------------------------------------------------------
+
+    @property
+    def now(self) -> float:
+        return self.env.now
+
+    def step(self, until: float) -> list[Event]:
+        """Advance to `until` (resumable) and return the events emitted since the last step."""
+        if until > self.env.now:
+            self.env.run(until=until)
+        new = self.log.since(self._cursor)
+        self._cursor = len(self.log.all)
+        return new
+
+    def add_patient(self, p: Patient) -> None:
+        """Inject a patient who arrives at `p.arrival` (now if already past)."""
+        if p.id in self.records:
+            raise ValueError(f"patient {p.id} already exists")
+        self._next_id = max(self._next_id, p.id + 1)
+        if p.arrival <= self.env.now:
+            self._admit(p)
+        else:
+            def later():
+                yield self.env.timeout(p.arrival - self.env.now)
+                self._admit(p)
+            self.env.process(later())
+
+    def snapshot(self) -> EDState:
+        key = (self.env.now, self._version)
+        if key != self._snap_key:
+            self._snap, self._snap_key = self._build_snapshot(), key
+        return self._snap
+
+    # --- helpers used by the flow phases -------------------------------------------------
+
+    def emit(self, kind: str, pid: int | None, /, **data) -> None:
+        self._version += 1
+        self.log.emit(Event(self.env.now, kind, pid, data))
+
+    def enter(self, pid: int, unit: str) -> None:
+        self.records[pid].units.append((unit, self.env.now, None))
+        self._unit_count[unit] += 1
+        self.emit("unit_enter", pid, unit=unit)
+
+    def leave(self, pid: int, unit: str) -> None:
+        units = self.records[pid].units
+        for i in range(len(units) - 1, -1, -1):
+            name, start, end = units[i]
+            if name == unit and end is None:
+                units[i] = (name, start, self.env.now)
+                break
+        else:
+            raise RuntimeError(f"patient {pid} is not in {unit}")
+        self._unit_count[unit] -= 1
+        self.emit("unit_exit", pid, unit=unit)
+
+    def set_stage(self, pid: int, stage: str | None) -> None:
+        self._version += 1
+        if stage is None:
+            self._stage.pop(pid, None)
+        else:
+            self._stage[pid] = stage
+
+    def priority_fn(self, pid: int) -> float:
+        """Policy priority, evaluated when a place frees."""
+        p = self.records[pid].patient
+        return self.policy.priority(p, self.env.now - p.arrival, self.snapshot())
+
+    def note_triage_start(self, pid: int) -> None:
+        r = self.records[pid]
+        r.triage_start = self.env.now
+        self._triage_delays.append((self.env.now, self.env.now - r.patient.arrival))
+
+    def note_doctor_first(self, pid: int) -> None:
+        r = self.records[pid]
+        r.doctor_first = self.env.now
+        self._doctor_delays.append((self.env.now, r.patient.level, self.env.now - r.patient.arrival))
+
+    def imaging_multiplier(self) -> float:
+        sc = self.scenario
+        if sc is None:
+            return 1.0
+        window = sc.imaging_window
+        if window is None or window[0] <= self.env.now < window[1]:
+            return sc.imaging_multiplier
+        return 1.0
+
+    # --- processes -------------------------------------------------------------------------
+
+    def _apply_shift(self) -> None:
+        caps, staff = self.config.capacities, self.config.staff
+        day = is_day(self.env.now)
+        self.triage_nurses.capacity = caps.triage_day if day else caps.triage_night
+        self.doctors.capacity = staff.doctors_day if day else staff.doctors_night
+
+    def _shift_loop(self):
+        while True:
+            t = self.env.now
+            minute_of_day = t % 1440
+            day_start, night_start = DAY_START_H * 60, NIGHT_START_H * 60
+            if minute_of_day < day_start:
+                nxt = t - minute_of_day + day_start
+            elif minute_of_day < night_start:
+                nxt = t - minute_of_day + night_start
+            else:
+                nxt = t - minute_of_day + 1440 + day_start
+            yield self.env.timeout(nxt - t)
+            self._apply_shift()  # a capacity increase serves waiting requests at once
+            self.emit("staff_change", None, shift="day" if is_day(self.env.now) else "night",
+                      doctors=self.doctors.capacity, triage_nurses=self.triage_nurses.capacity)
+
+    def _arrival_loop(self):
+        sc = self.scenario
+        mix = sc.mix if sc else None
+        while True:
+            hour_index = int(self.env.now // 60)
+            hour = hour_index % 24
+            mult = (sc.arrival_multiplier * sc.hourly_multiplier.get(hour, 1.0)) if sc else 1.0
+            rate = arrival_rate_per_hour(hour, self.config, mult) / 60
+            to_boundary = (hour_index + 1) * 60 - self.env.now
+            if rate <= 0:
+                yield self.env.timeout(to_boundary)
+                continue
+            gap = self.arrival_rng.expovariate(rate)
+            if gap >= to_boundary:  # memoryless: redraw at the next hour's rate
+                yield self.env.timeout(to_boundary)
+                continue
+            yield self.env.timeout(gap)
+            self._admit(self._generator.make(self._new_id(), self.env.now, mix))
+
+    def _burst(self, start: float, count: int, level: Level):
+        """`count` extra patients of `level`, evenly spread over 60 minutes from `start`."""
+        mix = Mix(levels={level: 1.0})
+        for i in range(count):
+            t = start + 60.0 * i / count
+            if t > self.env.now:
+                yield self.env.timeout(t - self.env.now)
+            self._admit(self._burst_generator.make(self._new_id(), self.env.now, mix))
+
+    def _new_id(self) -> int:
+        self._next_id += 1
+        return self._next_id - 1
+
+    def _admit(self, p: Patient) -> None:
+        self.records[p.id] = PatientRecord(p)
+        self._arrivals.append(self.env.now)
+        self.emit("arrival", p.id, level=p.level.value)
+        self.env.process(flow.patient_flow(self, p.id))
+
+    # --- snapshot --------------------------------------------------------------------------
+
+    def _build_snapshot(self) -> EDState:
+        now = self.env.now
+        horizon = now - RECENT_MIN
+        while self._arrivals and self._arrivals[0] <= horizon:
+            self._arrivals.popleft()
+        for q in (self._triage_delays, self._doctor_delays):
+            while q and q[0][0] <= horizon:
+                q.popleft()
+
+        caps = self.config.capacities
+        capacity = {
+            "REG": self.registration.capacity, "TRIAGE": self.triage_nurses.capacity,
+            **{unit: pool.capacity for unit, pool in self.beds.items()},
+            "UHCD": caps.uhcd, "USR": caps.usr, "WARD_OVERFLOW": caps.ward_overflow,
+        }
+        occupancy = {u: (self._unit_count[u], capacity[u]) for u in UNITS}
+
+        waiting = []
+        for pid, stage in self._stage.items():
+            r = self.records[pid]
+            p = r.patient
+            waited = now - p.arrival
+            over = r.doctor_first is None and waited > TARGET_MIN[p.level]
+            waiting.append(WaitingInfo(pid, p.level, stage, waited, p.stable, p.simple_case, over))
+
+        # Recent indicators include patients still waiting, so a stalled stage (e.g. no
+        # triage nurse) shows up as a growing delay instead of an empty window.
+        triage = [d for _, d in self._triage_delays]
+        triage += [w.waited for w in waiting if w.stage == "triage"]
+        unseen = [(self.records[w.id].patient.level, w.waited) for w in waiting
+                  if self.records[w.id].doctor_first is None]
+        d2d = {}
+        for level in Level:
+            values = [d for _, lv, d in self._doctor_delays if lv is level]
+            values += [d for lv, d in unseen if lv is level]
+            d2d[level.value] = fmean(values) if values else None
+
+        staff = self.config.staff
+        return EDState(
+            now=now,
+            hour=int(now // 60) % 24,
+            occupancy=occupancy,
+            waiting=tuple(sorted(waiting, key=lambda w: w.id)),
+            boarders=(),
+            triage_delay_recent=fmean(triage) if triage else 0.0,
+            arrivals_last_hour=len(self._arrivals),
+            door_to_doctor_recent=d2d,
+            flex_free={"doctor": staff.flex_doctor, "nurse": staff.flex_nurse},
+            lent=(),
+            team_triage_on=False,
+            extra_triage_posts=0,
+        )
+
+
+def run_simulation(config: EDConfig, scenario: Scenario | None = None, policy: Policy | None = None,
+                   seed: int = 1, days: int | None = None) -> EDSimulation:
+    sim = EDSimulation(config, scenario, policy, seed)
+    sim.step((days if days is not None else config.sim.days) * 1440)
+    return sim
