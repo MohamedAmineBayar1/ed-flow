@@ -22,7 +22,7 @@ class Mix:
 class Capacities:
     # [A] Starting capacities; design spec §4.2.
     registration: int = 2
-    triage_day: int = 2  # [S] ~5–6 min IOA; two day posts (§4.2, §4.2a).
+    triage_day: int = 2  # [A] two day posts (§4.2a).
     triage_night: int = 1  # [A] Starting value within the 1–2 night-post range (§4.2).
     sauv: int = 4
     box: int = 8
@@ -59,9 +59,9 @@ class Durations:
         "ct": 118,
     })  # [S] Sousse (§4.2).
     uhcd_median: float = 720  # [S] UHCD guide 2024, DREES 2023 (§4.2).
-    uhcd_cap: float = 1440  # [A] 24-hour cap (§4.2).
+    uhcd_cap: float = 1440  # [S] UHCD stays under 24 h (UHCD guide 2024, §4.2).
     usr_mean: float = 960  # [S] Charles Nicolle, Monastir (§4.2).
-    usr_cap: float = 1440  # [A] 24-hour cap (§4.2).
+    usr_cap: float = 1440  # [S] 24 h cap per §4.2 (Charles Nicolle, Monastir).
     obs_total_typical: float = 200  # [S] Sousse 201 min (§4.2).
 
 

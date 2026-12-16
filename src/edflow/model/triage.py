@@ -42,7 +42,7 @@ ADMISSION_MIN: dict[Level, float] = {
     Level.L5: 0.0,
 }
 
-# [S] IOA table colours, design spec §8.
+# UI display colours (plan Global Constraints); not a model parameter.
 LEVEL_COLOURS: dict[Level, str] = {
     Level.L1: "#dc2626",
     Level.L2: "#f59e0b",
