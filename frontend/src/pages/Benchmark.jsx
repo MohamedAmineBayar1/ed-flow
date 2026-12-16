@@ -24,7 +24,7 @@ const tdStyle = { padding: '12px', borderBottom: '1px solid var(--border)', vert
 
 function formatSigned(value, kind) {
   if (value == null || !Number.isFinite(value)) return '–'
-  const body = kind === 'pct' ? fmtPct(Math.abs(value)) : fmtMin(Math.abs(value))
+  const body = kind === 'pct' ? `${(Math.abs(value) * 100).toFixed(1)} pts` : fmtMin(Math.abs(value))
   return `${value < 0 ? '−' : value > 0 ? '+' : ''}${body}`
 }
 
