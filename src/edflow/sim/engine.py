@@ -129,6 +129,7 @@ class EDSimulation:
         self.pending_suggestions = {}
         self._suggestion_id = 0
         self._last_event_supervision = float("-inf")
+        self._last_l1_arrival = float("-inf")
         self._arrivals: deque[float] = deque()
         self._triage_delays: deque[tuple[float, float]] = deque()  # (triage start, delay)
         self._doctor_delays: deque[tuple[float, Level, float]] = deque()  # (doctor_first, level, delay)
@@ -281,7 +282,10 @@ class EDSimulation:
                     if board_event is not None and not board_event.triggered:
                         board_event.succeed()
                 self._ward_boarders = sorted(updated)
-            self.emit("move_applied", None, kind=m.kind, reason="", patient_ids=m.patient_ids)
+            self.emit("move_applied", None, kind=m.kind, reason=m.reason, triggers=m.triggers, patient_ids=m.patient_ids)
+            note_applied = getattr(self.policy, "note_move_applied", None)
+            if note_applied:
+                note_applied(m, self.env.now)
         else:
             self.emit("move_rejected", None, kind=m.kind, reason=reason, patient_ids=m.patient_ids)
         return ok, reason
@@ -303,10 +307,12 @@ class EDSimulation:
 
     def enter(self, pid: int, unit: str) -> None:
         self._accumulate_occupancy()
+        was_below_capacity = self._unit_count[unit] < self._unit_capacity(unit)
         self.records[pid].units.append((unit, self.env.now, None))
         self._unit_count[unit] += 1
         self.emit("unit_enter", pid, unit=unit)
-        if self._supervision_enabled and unit in ("BOX", "SAUV", "OBS", "FAST_TRACK", "UHCD") and self._unit_count[unit] >= self._unit_capacity(unit):
+        if (self._supervision_enabled and was_below_capacity and unit in ("BOX", "SAUV", "OBS", "FAST_TRACK", "UHCD")
+                and self._unit_count[unit] >= self._unit_capacity(unit)):
             self._queue_supervision("unit_full")
 
     def leave(self, pid: int, unit: str) -> None:
@@ -358,6 +364,10 @@ class EDSimulation:
 
     def _supervise(self, trigger: str) -> None:
         moves = self.policy.supervise(self.snapshot(), trigger)
+        apply_mode = getattr(self.policy, "mode", "apply") == "apply"
+        planned_l1_burst = bool(self.scenario and any(level is Level.L1 for _, _, level in self.scenario.bursts))
+        if apply_mode and (planned_l1_burst or self.env.now - self._last_l1_arrival <= self.config.timing.burst_spread_min):
+            moves = [m for m in moves if m.kind != "open_triage_post"]
         fired = getattr(self.policy, "last_fired", None)
         if fired is None:
             fired = sorted({name for move in moves for name in move.triggers})
@@ -503,6 +513,12 @@ class EDSimulation:
 
     def _admit(self, p: Patient) -> None:
         self.records[p.id] = PatientRecord(p)
+        if self._supervision_enabled and p.level is Level.L1 and getattr(self.policy, "mode", "apply") == "apply":
+            self._last_l1_arrival = self.env.now
+            if self._extra_triage_posts:
+                self.apply_move(Move("close_triage_post", reason="L1 needs a doctor", triggers=("l1_priority",)))
+            if self._team_triage_on:
+                self.apply_move(Move("team_triage_off", reason="L1 needs a doctor", triggers=("l1_priority",)))
         self._arrivals.append(self.env.now)
         self.emit("arrival", p.id, level=p.level.value)
         if self._supervision_enabled:
@@ -584,6 +600,7 @@ class EDSimulation:
             extra_triage_posts=self._extra_triage_posts,
             hallway=tuple(sorted(self._uhcd_hallway)),
             stable_boarders=tuple(item.patient_id for item in sorted(self._ward_boarders) if item.unit != "WARD_OVERFLOW" and self.records[item.patient_id].patient.stable),
+            doctor_occupancy=(self.doctors.used, self.doctors.capacity),
         )
 
 

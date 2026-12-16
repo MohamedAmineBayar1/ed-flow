@@ -125,6 +125,8 @@ class Supervisor:
     burst_factor: float = 2.0  # [A] Arrival burst multiplier over expected volume.
     burst_window: int = 30  # [A] Arrival burst observation window in minutes.
     event_min_gap: int = 1  # [A] Minimum delay between event-triggered supervisor calls.
+    triage_post_min_hold: int = 60  # [A] Minimum open duration before an extra triage post closes.
+    lend_min_hold: int = 60  # [A] Minimum bed-lend duration before a bed may return.
 
 
 @dataclass(frozen=True)

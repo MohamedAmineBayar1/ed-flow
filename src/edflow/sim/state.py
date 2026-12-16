@@ -36,6 +36,7 @@ class EDState:
     extra_triage_posts: int
     hallway: tuple[int, ...] = ()
     stable_boarders: tuple[int, ...] = ()
+    doctor_occupancy: tuple[int, int] = (0, 0)
 
 
 @dataclass(frozen=True)
