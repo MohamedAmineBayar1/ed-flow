@@ -92,6 +92,15 @@ class Probabilities:
     p_imaging_given_tests: float = 0.6
     uhcd_share: float = 0.09  # [S] Approximate share, design spec §4.2.
     p_sauv_l2: float = 0.7  # [S] Approximate share, design spec §4.2.
+    # [A] Admitted destination weights calibrated to the default UHCD share.
+    admitted_outcomes: dict[Level, dict[str, float]] = field(default_factory=lambda: {
+        Level.L1: {"icu": 0.5, "usr": 0.5},
+        Level.L2: {"usr": 0.28, "ward": 0.28, "uhcd": 0.44},
+        Level.L3A: {"uhcd": 0.44, "ward": 0.56},
+        Level.L3B: {"uhcd": 0.44, "ward": 0.56},
+        Level.L4: {"uhcd": 0.44, "ward": 0.56},
+        Level.L5: {"home": 1.0},
+    })
 
 
 @dataclass(frozen=True)
