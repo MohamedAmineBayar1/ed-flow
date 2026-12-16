@@ -1,7 +1,7 @@
 """Reproducible patient attribute and destination generation."""
 
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from edflow.model.triage import ADMISSION_MIN, Level
@@ -20,6 +20,18 @@ class Patient:
     imaging: str | None
     outcome: Literal["home", "uhcd", "usr", "ward", "icu"]
     patience: float | None
+
+
+@dataclass
+class PatientRecord:
+    patient: Patient
+    triage_start: float | None = None
+    triage_end: float | None = None
+    doctor_first: float | None = None
+    units: list[tuple[str, float, float | None]] = field(default_factory=list)
+    admit_decision: float | None = None
+    departed: float | None = None
+    lwbs: bool = False
 
 
 class PatientGenerator:
