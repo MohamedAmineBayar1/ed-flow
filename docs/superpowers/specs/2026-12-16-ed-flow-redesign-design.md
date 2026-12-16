@@ -39,7 +39,7 @@ Anti-goals (a failure even if it "works")
 - Windows 11, Python 3.13 (existing `.venv-1` has SimPy 4.1.2, FastAPI 0.141, Streamlit). LangGraph must be added.
 - Frontend: existing React 19 + Vite 8 app in `frontend/`.
 - Free LLM providers are unreliable (quotas). The system must run fully without an LLM.
-- `.env.example` contains what looks like a real B.AI API key: replace with a placeholder; the owner should rotate the key.
+- B.AI is no longer used: remove its client, scripts, caches and the key line in `.env.example`.
 - The project is not its own git repository (git currently tracks the whole user folder). It becomes its own repo; `.venv-1/`, `.env`, caches and `.superpowers/` are ignored.
 
 ## 4. ED model (evidence-based)
@@ -131,7 +131,7 @@ Counting rules:
 
 - **Patient graph** (one invocation per arriving patient, called synchronously from the SimPy process): `triage` (FRENCH level + priority score) → `routing` (SAUV / box / fast track) → `resource` (pick a unit with capacity, or queue) → `guardrail` (validate against 5.3) → decision returned to the simulation.
 - **Supervisor graph** (every N simulated minutes, N configurable, default 5 [A], and on events: unit full, patient over target time, staff change, arrival burst): `observe` (snapshot of ED state) → `detect` (which triggers fired) → `propose` (candidate moves) → `guardrail` → `apply` (in the Lab) or `suggest` (in the Control Room, where a human accepts or rejects).
-- **Optional `explain` node**: an LLM writes a one-sentence reason per decision. Uses the Gemini/B.AI clients already in the project, with a JSONL cache keyed by state. If no provider is available, a template sentence is used. Never on the benchmark's critical path.
+- **Optional `explain` node**: an LLM writes a one-sentence reason per decision. Uses the Gemini client already in the project (B.AI is dropped: its client code, caches and key are removed), with a JSONL cache keyed by state. If no provider is available, a template sentence is used. Never on the benchmark's critical path.
 - Every decision is logged as an event: time, agent, patient, action, reason, triggers. Both screens show this log.
 
 ### 5.3 Supervisor moves (each grounded in evidence) and guardrails
