@@ -3,7 +3,7 @@ import { getBenchmark } from '../api.js'
 import { Card } from '../components/Card.jsx'
 import { CiBar } from '../components/CiBar.jsx'
 import { LevelBadge } from '../components/LevelBadge.jsx'
-import { fmtChange, fmtMin, fmtPct } from '../format.js'
+import { fmtMin, fmtPct } from '../format.js'
 
 const ORDER = ['normal_weekday', 'weekend', 'morning_peak', 'night_shift', 'low_volume', 'flu_surge', 'heat_wave', 'mci_small', 'mci_large', 'staff_sickness', 'triage_absent', 'imaging_downtime', 'bed_block', 'boarding_crisis', 'flu_plus_bed_block']
 const LEVELS = ['1', '2', '3A', '3B', '4', '5']
