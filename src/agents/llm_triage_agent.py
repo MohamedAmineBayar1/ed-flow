@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from dotenv import load_dotenv
-import requests
 from pydantic import BaseModel, Field
 
 # Only import google-genai package if available, else handle fallback gracefully
@@ -89,10 +88,6 @@ class LLMTriagePolicy:
         self.api_key = api_key or os.getenv("GEMINI_API_KEY")
         self.client = None
         self.quota_exhausted = False
-        # Monitoring counters for BAI calls
-        self.bai_calls = 0
-        self.bai_validated = 0
-        self.bai_failed = 0
 
         if GEMINI_AVAILABLE and self.api_key and not mock_responses:
             try:
@@ -322,26 +317,13 @@ class LLMTriagePolicy:
             return
         try:
             loaded = 0
-            skipped_bai = 0
             skipped_invalid = 0
-            # If we're loading from a dedicated replay cache file, accept entries
-            # from that source even if they come from B.AI / DeepSeek. When reading
-            # the live append-only log we still skip untrusted B.AI entries.
-            is_dedicated_replay = bool(self.replay_cache_path and source_path == self.replay_cache_path)
             for line in source_path.read_text(encoding="utf-8").splitlines():
                 if not line:
                     continue
                 entry = json.loads(line)
                 state_key = entry.get("state_key")
                 response = entry.get("response")
-                model_name = (entry.get("model") or "").lower()
-
-                # When reading the live log we still exclude B.AI / DeepSeek entries
-                # because they are considered untrusted; but when the user provided
-                # a dedicated replay cache file (validated B.AI cache), accept them.
-                if not is_dedicated_replay and ("deepseek" in model_name or model_name.startswith("deepseek") or "b.ai" in model_name or "bai" in model_name):
-                    skipped_bai += 1
-                    continue
 
                 # Basic validation: response must be a dict and contain expected fields.
                 if not isinstance(response, dict):
@@ -366,7 +348,7 @@ class LLMTriagePolicy:
 
             logger.info(
                 f"Loaded {loaded} entries into LLM cache from {source_path} "
-                f"(skipped_bai={skipped_bai}, skipped_invalid={skipped_invalid})"
+                f"(skipped_invalid={skipped_invalid})"
             )
         except Exception as e:
             logger.error(f"Failed to load LLM cache from file: {e}")
@@ -381,196 +363,3 @@ class LLMTriagePolicy:
             "hit_rate_percentage": round(hit_rate, 2),
             "fallback_count": self.fallback_count,
         }
-
-
-class LLMTriagePolicy_BAI(LLMTriagePolicy):
-    """Triage policy that uses the B.AI (DeepSeek) API instead of Gemini.
-
-    It reuses all caching, fallback, and logging logic from :class:`LLMTriagePolicy`.
-    The only difference is the method that calls the LLM.
-    """
-
-    def __init__(
-        self,
-        api_key: str | None = None,
-        model_name: str | None = None,
-        mock_responses: dict[tuple, dict] | None = None,
-        fallback_policy: RuleBasedAdaptiveTriagePolicy | None = None,
-        log_file_path: str = "results/llm_triage_logs.jsonl",
-        load_cache_from_file: bool = False,
-        replay_cache_path: str | None = None,
-    ) -> None:
-        model_name = model_name or os.getenv("BAI_MODEL", "glm-5.3-flash")
-
-        # Initialise base class (sets up cache, logger, etc.)
-        super().__init__(
-            api_key=api_key,
-            model_name=model_name,
-            mock_responses=mock_responses,
-            fallback_policy=fallback_policy,
-            log_file_path=log_file_path,
-            load_cache_from_file=load_cache_from_file,
-            replay_cache_path=replay_cache_path,
-        )
-        # Override API key source for BAI
-        self.api_key = api_key or os.getenv("BAI_API_KEY")
-        # No client object needed for BAI; we'll use requests directly.
-        self.client = None
-        self.bai_unavailable = False
-
-    def _call_bai_api_with_retry(self, prompt: str) -> dict | None:
-        """POST to B.AI endpoint with a single retry on HTTP 429.
-
-        Returns the parsed JSON response (a dict with ``priority`` and ``reasoning``)
-        or ``None`` on failure.
-        """
-        if not self.api_key or self.bai_unavailable:
-            logger.error("BAI_API_KEY not set; cannot call B.AI API.")
-            return None
-        endpoint = "https://api.b.ai/v1/chat/completions"
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json",
-        }
-        payload = {
-            "model": self.model_name,
-            "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0.0,
-            "stream": False,
-            # Request B.AI return a strict JSON object when supported
-            "response_format": {"type": "json_object"},
-        }
-        # Count this BAI call (per high-level call, not internal retries)
-        try:
-            self.bai_calls += 1
-        except Exception:
-            pass
-        attempts = 2
-        for attempt in range(attempts):
-            try:
-                response = requests.post(endpoint, headers=headers, json=payload, timeout=10)
-                if response.status_code == 200:
-                    data = response.json()
-                    # DeepSeek returns a structure like {"choices": [{"message": {"content": "..."}}]}
-                    if "choices" in data and data["choices"]:
-                        content = data["choices"][0]["message"]["content"]
-                        # Try to parse JSON from the model
-                        try:
-                            parsed = json.loads(content)
-                        except Exception:
-                            # Malformed JSON — treat as failure
-                            logger.error("BAI response content could not be parsed as JSON")
-                            try:
-                                self.bai_failed += 1
-                            except Exception:
-                                pass
-                            return None
-
-                        # Validate exact schema: only 'priority' (int 1-5) and 'reasoning' (non-empty str)
-                        if not isinstance(parsed, dict):
-                            logger.error("BAI parsed response is not a JSON object")
-                            try:
-                                self.bai_failed += 1
-                            except Exception:
-                                pass
-                            return None
-                        keys = set(parsed.keys())
-                        expected = {"priority", "reasoning"}
-                        if keys != expected:
-                            logger.error(f"BAI parsed response contains unexpected keys: {keys}")
-                            try:
-                                self.bai_failed += 1
-                            except Exception:
-                                pass
-                            return None
-                        # Validate priority
-                        pr = parsed.get("priority")
-                        if not isinstance(pr, int) or not (1 <= pr <= 5):
-                            logger.error(f"BAI parsed response has invalid 'priority': {pr}")
-                            try:
-                                self.bai_failed += 1
-                            except Exception:
-                                pass
-                            return None
-                        # Validate reasoning
-                        reasoning = parsed.get("reasoning")
-                        if not isinstance(reasoning, str) or not reasoning.strip():
-                            logger.error("BAI parsed response missing or empty 'reasoning'")
-                            try:
-                                self.bai_failed += 1
-                            except Exception:
-                                pass
-                            return None
-
-                        try:
-                            self.bai_validated += 1
-                        except Exception:
-                            pass
-
-                        return parsed
-                elif response.status_code == 429:
-                    self.bai_unavailable = True
-                    logger.warning("B.AI quota/rate limit reached; using rule-based fallback.")
-                    return None
-                logger.error(f"BAI API call failed with status {response.status_code}: {response.text}")
-            except Exception as e:
-                err = str(e).lower()
-                if "timeout" in err or "timed out" in err:
-                    self.bai_unavailable = True
-                    logger.warning("B.AI request timed out; using rule-based fallback.")
-                    return None
-                if "429" in err or "quota" in err or "rate limit" in err:
-                    self.bai_unavailable = True
-                    logger.warning("B.AI quota/rate limit reached; using rule-based fallback.")
-                    return None
-                logger.error(f"BAI API call exception (attempt {attempt + 1}): {e}")
-        try:
-            self.bai_failed += 1
-        except Exception:
-            pass
-        return None
-
-    def assign_priority(self, patient: Patient, ed_state: EDState) -> int:
-        """Same logic as :meth:`LLMTriagePolicy.assign_priority` but using BAI API.
-        """
-        cache_key, variables = self._build_state_key_and_variables(patient, ed_state)
-        # 1. Mock responses
-        if cache_key in self.mock_responses:
-            decision = self.mock_responses[cache_key]
-            logger.debug(f"Mock hit for key: {cache_key}")
-            return decision["priority"]
-        # 2. Cache
-        if cache_key in self.cache:
-            decision = self.cache[cache_key]
-            logger.debug(f"Cache hit for key: {cache_key}")
-            self.cache_hits += 1
-            return decision["priority"]
-        # 3. Call BAI API (skip if replay mode)
-        if self.replay_mode:
-            # In replay mode we only use cached decisions; fall back if not cached
-            self.cache_misses += 1
-            self.fallback_count += 1
-            logger.info("Replay mode enabled – using cache only for DeepSeek policy.")
-            return self.fallback_policy.assign_priority(patient, ed_state)
-        self.cache_misses += 1
-        prompt = self._create_prompt(variables)
-        # Make B.AI prompt stricter: request only the exact JSON keys we accept.
-        strict_instr = (
-            '\nRespond with ONLY a valid JSON object containing exactly these two keys: '
-            "'priority' (an integer from 1-5) and 'reasoning' (a brief string explaining your decision). "
-            "Do not include any other keys such as priority_score. Do not include any text outside the JSON object."
-        )
-        prompt = prompt + strict_instr
-        decision = self._call_bai_api_with_retry(prompt)
-        if decision:
-            priority = min(max(decision.get("priority", patient.severity), 1), 5)
-            if priority > patient.severity:
-                priority = patient.severity
-            decision["priority"] = priority
-            self.cache[cache_key] = decision
-            self._log_interaction(prompt, decision, cache_key)
-            return priority
-        # 4. Fallback
-        self.fallback_count += 1
-        logger.warning("LLM Triage Agent (BAI) falling back to Rule-Based Triage Policy.")
-        return self.fallback_policy.assign_priority(patient, ed_state)

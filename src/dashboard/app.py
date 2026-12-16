@@ -32,8 +32,6 @@ from agents.triage_agent import (  # noqa: E402
     StaticTriagePolicy,
 )
 from agents.ai_routing_agents import (  # noqa: E402
-    BAIClinicalRoutingAgent,
-    BAIResourceAllocationAgent,
     GeminiClinicalRoutingAgent,
     GeminiResourceAllocationAgent,
     ReplayClinicalRoutingAgent,
@@ -72,7 +70,7 @@ COLOR_STATIC = "#4C78A8"
 COLOR_ADAPTIVE = "#72B7B2"
 SEVERITY_COLORS = ["#E45756", "#F58518", "#EECA3B", "#54A24B", "#4C78A8"]
 POLICY_COLORS: dict[str, str] = {"Static": COLOR_STATIC, "Adaptive": COLOR_ADAPTIVE, "LLM-Based": "#B07AA1"}
-LLM_PROVIDER_OPTIONS = ["Gemini", "B.AI"]
+LLM_PROVIDER_OPTIONS = ["Gemini"]
 
 # Shared Plotly layout defaults
 _BASE_LAYOUT = dict(
@@ -114,12 +112,6 @@ def _build_triage_policy(name: str, config: SimulationConfig, replay_mode: bool 
     elif name in {"Gemini", "LLM-Based"}:
         from agents.llm_triage_agent import LLMTriagePolicy
         return LLMTriagePolicy(load_cache_from_file=replay_mode)
-    elif name in {"B.AI", "DeepSeek"}:
-        from agents.llm_triage_agent import LLMTriagePolicy_BAI
-        return LLMTriagePolicy_BAI(
-            model_name=None,
-            load_cache_from_file=replay_mode,
-        )
     return StaticTriagePolicy()
 
 
@@ -192,9 +184,6 @@ def _run_multi_seed(
             if replay_mode:
                 routing_agent_class = ReplayClinicalRoutingAgent
                 allocation_agent_class = ReplayResourceAllocationAgent
-            elif llm_provider == "B.AI":
-                routing_agent_class = BAIClinicalRoutingAgent
-                allocation_agent_class = BAIResourceAllocationAgent
             else:
                 routing_agent_class = GeminiClinicalRoutingAgent
                 allocation_agent_class = GeminiResourceAllocationAgent
@@ -425,7 +414,6 @@ def _render_decision_logs() -> None:
             prio = resp.get("priority", "N/A")
             reason = resp.get("reasoning", "N/A")
             model_name = (entry.get("model") or "").lower()
-            is_bai = any(k in model_name for k in ("deepseek", "b.ai", "bai"))
             has_conflict = (
                 isinstance(resp, dict)
                 and "priority_score" in resp
@@ -433,7 +421,7 @@ def _render_decision_logs() -> None:
                 and resp.get("priority_score") != resp.get("priority")
             )
             missing_reasoning = not (isinstance(resp, dict) and resp.get("reasoning"))
-            trusted = not (is_bai or has_conflict or missing_reasoning)
+            trusted = not (has_conflict or missing_reasoning)
 
             prompt = entry.get("prompt", "")
             state_details = []
@@ -449,8 +437,6 @@ def _render_decision_logs() -> None:
             else:
                 st.markdown(f"**[{ts}] Priority Decided: :orange[{prio}] — ⚠️ UNRELIABLE**")
                 notes = []
-                if is_bai:
-                    notes.append("Source: B.AI/DeepSeek (untrusted)")
                 if has_conflict:
                     notes.append("Conflicting priority fields")
                 if missing_reasoning:
@@ -1000,7 +986,7 @@ import os
 import re
 
 def _get_cache_sim_data_json(limit=20) -> str:
-    path = 'results/bai_validated_cache.jsonl'
+    path = 'results/gemini_validated_cache.jsonl'
     if not os.path.exists(path):
         return "null"
     pts = []
@@ -1522,7 +1508,7 @@ def main() -> None:
             for i in range(num_seeds):
                 res, tr, c_stats = _run_multi_seed(
                     config,
-                    "Gemini" if provider_name == "Gemini" else "B.AI",
+                    "Gemini",
                     1,
                     replay_mode=replay_mode,
                 )

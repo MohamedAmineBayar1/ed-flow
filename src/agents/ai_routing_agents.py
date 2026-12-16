@@ -1,7 +1,7 @@
 """Replay-backed AI agents for clinical routing and resource allocation.
 
 These agents do not make live API calls. They build the prompts that a future
-Gemini/B.AI runner can use, then replay validated JSONL decisions when a
+Gemini runner can use, then replay validated JSONL decisions when a
 matching state key exists. Cache misses use the existing rule-based decisions.
 """
 
@@ -9,12 +9,10 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from dotenv import load_dotenv
-import requests
 
 from agents.clinical_routing_agent import ClinicalRoutingAgent
 from agents.resource_allocation_agent import (
@@ -307,138 +305,5 @@ class GeminiResourceAllocationAgent(_GeminiAgentMixin, ReplayResourceAllocationA
                 wait_for_resource=bool(response.get("wait_for_resource", True)),
                 reason=response["reasoning"],
             )
-        self.api_fallback_count += 1
-        return super()._decide(patient, route, ed_state)
-
-
-class _BAIAgentMixin:
-    """Shared B.AI chat-completions logic for routing and allocation."""
-
-    def _configure_bai(self, api_key: str | None, model_name: str | None) -> None:
-        self.model_name = model_name or os.getenv("BAI_MODEL", "glm-5.3-flash")
-        self.api_key = api_key or os.getenv("BAI_API_KEY")
-        self.api_calls = 0
-        self.api_fallback_count = 0
-        self.quota_exhausted = False
-
-    def _call_bai(self, prompt: str) -> dict | None:
-        if not self.api_key or self.quota_exhausted:
-            print("[LIVE BAI] client unavailable; using fallback.", flush=True)
-            return None
-        self.api_calls += 1
-        print(f"[LIVE BAI] {self.__class__.__name__}: starting call #{self.api_calls}", flush=True)
-        try:
-            response = requests.post(
-                "https://api.b.ai/v1/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {self.api_key}",
-                    "Content-Type": "application/json",
-                },
-                json={
-                    "model": self.model_name,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "temperature": 0.0,
-                    "stream": False,
-                    "response_format": {"type": "json_object"},
-                },
-                timeout=30,
-            )
-            if response.status_code != 200:
-                error_text = response.text.lower()
-                if response.status_code == 429 or "quota" in error_text or "rate" in error_text:
-                    self.quota_exhausted = True
-                print(
-                    f"[LIVE BAI] {self.__class__.__name__}: HTTP {response.status_code}; using fallback",
-                    flush=True,
-                )
-                return None
-            choices = response.json().get("choices", [])
-            content = choices[0].get("message", {}).get("content") if choices else None
-            parsed = json.loads(content or "")
-            print(f"[LIVE BAI] {self.__class__.__name__}: call #{self.api_calls} completed", flush=True)
-            return parsed if isinstance(parsed, dict) else None
-        except Exception as exc:
-            print(f"[LIVE BAI] {self.__class__.__name__}: call failed: {exc}", flush=True)
-            return None
-
-    def _persist_bai_response(self, key: tuple, response: dict) -> None:
-        if not self.replay_cache_path:
-            return
-        self.cache[key] = response
-        self.replay_cache_path.parent.mkdir(parents=True, exist_ok=True)
-        with self.replay_cache_path.open("a", encoding="utf-8") as file:
-            file.write(json.dumps({"state_key": list(key), "response": response}) + "\n")
-
-
-class BAIClinicalRoutingAgent(_BAIAgentMixin, ReplayClinicalRoutingAgent):
-    """Use B.AI/GLM for clinical routing with local rule validation."""
-
-    def __init__(self, replay_cache_path=None, api_key=None, model_name=None, sauv_capacity=4, replay_mode=True):
-        ReplayClinicalRoutingAgent.__init__(self, replay_cache_path, sauv_capacity, replay_mode)
-        self.replay_mode = replay_mode
-        self._configure_bai(api_key, model_name)
-
-    def _decide(self, patient: Patient, ed_state: EDState, rng) -> RoutePlan:
-        key = self._state_key(patient, ed_state)
-        if key in self.cache:
-            self.replay_hits += 1
-            from simulation.ed_simulation import RoutePlan
-            response = self.cache[key]
-            return RoutePlan(response["destination"], response.get("secondary_destination") or "EXIT")
-        if self.replay_mode:
-            self.replay_misses += 1
-            self.missed_keys.add(key)
-            return super()._decide(patient, ed_state, rng)
-        response = self._call_bai(self.build_prompt(patient, ed_state))
-        if response and response.get("destination") and response.get("reasoning"):
-            try:
-                from simulation.ed_simulation import RoutePlan, validate_route_plan
-                decision = validate_route_plan(
-                    patient.severity,
-                    RoutePlan(response["destination"], response.get("secondary_destination") or "EXIT"),
-                )
-                self._persist_bai_response(key, response)
-                return decision
-            except (KeyError, ValueError):
-                pass
-        self.api_fallback_count += 1
-        return super()._decide(patient, ed_state, rng)
-
-
-class BAIResourceAllocationAgent(_BAIAgentMixin, ReplayResourceAllocationAgent):
-    """Use B.AI/GLM for resource allocation with local rule validation."""
-
-    def __init__(self, replay_cache_path=None, api_key=None, model_name=None, sauv_capacity=4, box_capacity=4, replay_mode=True):
-        ReplayResourceAllocationAgent.__init__(self, replay_cache_path, sauv_capacity, box_capacity, replay_mode)
-        self.replay_mode = replay_mode
-        self._configure_bai(api_key, model_name)
-
-    def _decide(self, patient: Patient, route: RoutePlan, ed_state: EDState) -> ResourceAllocationDecision:
-        key = self._state_key(patient, route, ed_state)
-        if key in self.cache:
-            self.replay_hits += 1
-            response = self.cache[key]
-            return ResourceAllocationDecision(
-                response["destination"],
-                bool(response.get("wait_for_resource", True)),
-                reason=response.get("reasoning", "replayed B.AI allocation"),
-            )
-        if self.replay_mode:
-            self.replay_misses += 1
-            self.missed_keys.add(key)
-            return super()._decide(patient, route, ed_state)
-        response = self._call_bai(self.build_prompt(patient, route, ed_state))
-        if response and response.get("destination") and response.get("reasoning"):
-            try:
-                decision = ResourceAllocationDecision(
-                    response["destination"],
-                    bool(response.get("wait_for_resource", True)),
-                    reason=response["reasoning"],
-                )
-                self._validate(patient, route, decision)
-                self._persist_bai_response(key, response)
-                return decision
-            except (KeyError, ValueError):
-                pass
         self.api_fallback_count += 1
         return super()._decide(patient, route, ed_state)
