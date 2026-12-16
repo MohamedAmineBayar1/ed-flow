@@ -64,7 +64,19 @@ def is_day(t: float, config: EDConfig) -> bool:
 class EDSimulation:
     def __init__(self, config: EDConfig, scenario: Scenario | None, policy: Policy | None, seed: int):
         self.scenario = scenario
-        self.config = apply_overrides(config, scenario)
+        self._base_config = config
+        self._override_config = apply_overrides(config, scenario)
+        self.config = (config if scenario and scenario.override_window is not None
+                       else self._override_config)
+        if scenario and scenario.override_window is not None:
+            allowed_capacity = {"triage_day", "triage_night"}
+            allowed_staff = {"doctors_day", "doctors_night"}
+            if (set(scenario.capacity_overrides) - allowed_capacity or
+                    set(scenario.staff_overrides) - allowed_staff):
+                raise ValueError("windowed scenario may override only triage and doctor shift fields")
+            start, end = scenario.override_window
+            if start < 0 or end <= start:
+                raise ValueError("scenario override_window must have increasing nonnegative bounds")
         self.seed = seed
         self.env = simpy.Environment()
         self.log = EventLog()
@@ -120,6 +132,8 @@ class EDSimulation:
         self._apply_shift()
 
         env.process(self._shift_loop())
+        if scenario and scenario.override_window is not None:
+            env.process(self._override_window_loop(*scenario.override_window))
         env.process(self._arrival_loop())
         env.process(self._ward_release_loop())
         for start, count, level in (scenario.bursts if scenario else ()):
@@ -266,10 +280,26 @@ class EDSimulation:
     # --- processes -------------------------------------------------------------------------
 
     def _apply_shift(self) -> None:
-        caps, staff = self.config.capacities, self.config.staff
+        active = (self._override_config if self._window_active(self.env.now)
+                  else self._base_config) if self.scenario and self.scenario.override_window is not None else self.config
+        caps, staff = active.capacities, active.staff
         day = is_day(self.env.now, self.config)
         self.set_unit_capacity("TRIAGE", caps.triage_day if day else caps.triage_night)
         self.doctors.capacity = staff.doctors_day if day else staff.doctors_night
+
+    def _window_active(self, t: float) -> bool:
+        window = self.scenario.override_window if self.scenario else None
+        return window is not None and window[0] <= t < window[1]
+
+    def _override_window_loop(self, start: float, end: float):
+        for boundary in (start, end):
+            if boundary > self.env.now:
+                yield self.env.timeout(boundary - self.env.now)
+            self._apply_shift()
+            self.emit("staff_change", None,
+                      shift="day" if is_day(self.env.now, self.config) else "night",
+                      doctors=self.doctors.capacity, triage_nurses=self.triage_nurses.capacity,
+                      window=True)
 
     def board_for_ward(self, pid: int, unit: str, outcome: str):
         """Board a completed admission in its current ED bed until a ward bed frees."""
