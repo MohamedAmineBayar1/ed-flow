@@ -167,6 +167,13 @@ class Sim:
 
 
 @dataclass(frozen=True)
+class Explain:
+    model: str = "gemini-3.6-flash"  # [A]
+    max_chars: int = 240  # [A]
+    timeout_s: int = 10  # [A]
+
+
+@dataclass(frozen=True)
 class EDConfig:
     mix: Mix = field(default_factory=Mix)
     capacities: Capacities = field(default_factory=Capacities)
@@ -180,6 +187,7 @@ class EDConfig:
     ward: Ward = field(default_factory=Ward)
     timing: Timing = field(default_factory=Timing)
     sim: Sim = field(default_factory=Sim)
+    explain: Explain = field(default_factory=Explain)
 
     @classmethod
     def default(cls) -> "EDConfig":

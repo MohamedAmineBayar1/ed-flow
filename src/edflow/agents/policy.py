@@ -23,8 +23,8 @@ class AgentPolicy:
         self.explainer = explainer
         self._rng = random.Random(0)
         self._fixed_policy = FixedRulesPolicy(cfg, self._rng)
-        self.graph = build_patient_graph(cfg, routing=routing, fixed_policy=self._fixed_policy)
-        self.supervisor_graph = build_supervisor_graph(cfg)
+        self.graph = build_patient_graph(cfg, routing=routing, fixed_policy=self._fixed_policy, explainer=explainer)
+        self.supervisor_graph = build_supervisor_graph(cfg, explainer=explainer)
         self._calm_since = None
         self.last_fired = []
         self._last_seen_time = None

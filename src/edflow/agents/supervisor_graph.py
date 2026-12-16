@@ -1,5 +1,6 @@
 """Deterministic LangGraph supervisor for evidence-based ED moves."""
 from typing import TypedDict
+from dataclasses import replace
 
 from langgraph.graph import END, StateGraph
 
@@ -20,7 +21,7 @@ class SupervisorState(TypedDict, total=False):
     lend_since: float | None
 
 
-def build_supervisor_graph(cfg: EDConfig):
+def build_supervisor_graph(cfg: EDConfig, explainer=None):
     def observe(s):
         return {"fired": [], "proposals": [], "approved": []}
 
@@ -94,7 +95,17 @@ def build_supervisor_graph(cfg: EDConfig):
             valid += [m] if ok else []
         return {"approved": valid}
 
+    def explain(s):
+        return {"approved": [replace(m, reason=explainer.explain(m.kind, {
+            "patient_ids": m.patient_ids, "params": m.params, "reason": m.reason, "triggers": m.triggers,
+        })) for m in s["approved"]]}
+
     g = StateGraph(SupervisorState)
     g.add_node("observe", observe); g.add_node("detect", detect); g.add_node("propose", propose); g.add_node("guardrail", guardrail)
-    g.set_entry_point("observe"); g.add_edge("observe", "detect"); g.add_edge("detect", "propose"); g.add_edge("propose", "guardrail"); g.add_edge("guardrail", END)
+    if explainer is not None:
+        g.add_node("explain", explain)
+    g.set_entry_point("observe"); g.add_edge("observe", "detect"); g.add_edge("detect", "propose"); g.add_edge("propose", "guardrail")
+    g.add_edge("guardrail", "explain" if explainer is not None else END)
+    if explainer is not None:
+        g.add_edge("explain", END)
     return g.compile()

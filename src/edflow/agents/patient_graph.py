@@ -33,7 +33,7 @@ def _has_free(s: EDState, unit: str) -> bool:
     return used < capacity
 
 
-def build_patient_graph(cfg: EDConfig, routing: Callable | None = None, fixed_policy=None):
+def build_patient_graph(cfg: EDConfig, routing: Callable | None = None, fixed_policy=None, explainer=None):
     """Build the compiled graph once; routing override is a test/integration seam."""
     def triage(state: PatientGraphState):
         p, s = state["patient"], state["ed_state"]
@@ -91,16 +91,32 @@ def build_patient_graph(cfg: EDConfig, routing: Callable | None = None, fixed_po
         return {"placement": fallback.placement, "reason": f"guardrail: {rejection}; fallback: {fallback.reason}",
                 "approved": False, "rejection": rejection}
 
+    def explain(state: PatientGraphState):
+        reason = explainer.explain("placement", {
+            "patient_id": state["patient"].id,
+            "level": state["patient"].level.value,
+            "placement": state["placement"],
+            "score": state["score"],
+            "reason": state.get("reason", ""),
+        })
+        if not state.get("approved", True):
+            reason = f"guardrail: {state.get('rejection', 'rejected')}; {reason}"
+        return {"reason": reason}
+
     graph = StateGraph(PatientGraphState)
     graph.add_node("triage", triage)
     graph.add_node("routing", route)
     graph.add_node("resource", resource)
     graph.add_node("guardrail", guardrail)
+    if explainer is not None:
+        graph.add_node("explain", explain)
     graph.set_entry_point("triage")
     graph.add_edge("triage", "routing")
     graph.add_edge("routing", "resource")
     graph.add_edge("resource", "guardrail")
-    graph.add_edge("guardrail", END)
+    graph.add_edge("guardrail", "explain" if explainer is not None else END)
+    if explainer is not None:
+        graph.add_edge("explain", END)
     return graph.compile()
 
 
