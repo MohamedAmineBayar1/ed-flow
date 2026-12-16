@@ -252,11 +252,12 @@ class EDSimulation:
                 self._apply_shift()
             elif m.kind == "to_fast_track":
                 for pid in m.patient_ids:
-                    self.beds["BOX"].cancel(pid)
-                    self.set_stage(pid, None)
-                    proc = self._processes.get(pid)
-                    if proc and proc.is_alive:
-                        proc.interrupt("to_fast_track")
+                    cancelled = self.beds["BOX"].cancel(pid)
+                    if cancelled:
+                        self.set_stage(pid, None)
+                        proc = self._processes.get(pid)
+                        if proc and proc.is_alive:
+                            proc.interrupt("to_fast_track")
             elif m.kind == "move_boarders":
                 selected = set(m.patient_ids)
                 updated = []
@@ -352,7 +353,7 @@ class EDSimulation:
         day = is_day(self.env.now, self.config)
         self.set_unit_capacity("TRIAGE", max(0, caps.triage_day if day else caps.triage_night) + self._extra_triage_posts)
         self.doctors.capacity = max(0, (staff.doctors_day if day else staff.doctors_night) - int(self._team_triage_on))
-        self.set_unit_capacity("BOX", max(0, caps.box - self._extra_triage_posts - int(self._team_triage_on)))
+        self.set_unit_capacity("BOX", max(0, caps.box - self._extra_triage_posts))
         for unit in ("SAUV", "UHCD"):
             delta = sum((1 if dst == unit else 0) - (1 if src == unit else 0) for src, dst in self._lent)
             self.set_unit_capacity(unit, getattr(caps, unit.lower()) + delta)

@@ -56,15 +56,16 @@ def acquire(sim, pid: int, pool, stage: str, priority=None, held: tuple = ()):
     if pool.name == "SAUV" and sim.records[pid].patient.level is Level.L1 and pool.used >= pool.capacity:
         if ("SAUV", "UHCD") in sim._lent:
             sim._lent.remove(("SAUV", "UHCD"))
-            pool.capacity += 1
-            sim.beds["UHCD"].capacity -= 1
+            sim.set_unit_capacity("SAUV", pool.capacity + 1)
+            sim.set_unit_capacity("UHCD", sim.beds["UHCD"].capacity - 1)
             if sim.beds["UHCD"].used > sim.beds["UHCD"].capacity:
                 displaced = sim.beds["UHCD"].holders[-1]
                 process = sim._processes.get(displaced)
                 if process and process.is_alive:
                     process.interrupt("uhcd_reclaim")
                 sim.beds["UHCD"].release(displaced)
-                sim.leave(displaced, "UHCD")
+                if any(unit == "UHCD" and end is None for unit, _, end in sim.records[displaced].units):
+                    sim.leave(displaced, "UHCD")
                 sim._uhcd_hallway.add(displaced)
                 sim._hallway_requests[displaced] = sim.beds["UHCD"].request(displaced, lambda _pid: float("inf"))
             sim.emit("bed_reclaimed", pid, direction="SAUV->UHCD")
@@ -153,8 +154,7 @@ def triage(sim, pid: int):
     sim.triage_nurses.release(pid)
     sim.records[pid].triage_end = sim.env.now
     if pid in sim._team_triage_patients:
-        sim.records[pid].doctor_first = sim.env.now
-        sim._doctor_delays.append((sim.env.now, sim.records[pid].patient.level, sim.env.now - sim.records[pid].patient.arrival))
+        sim.note_doctor_first(pid)
         sim._test_ready_at[pid] = sim.env.now + max(sim._test_delays[pid][0], sim._test_delays[pid][1] * sim.imaging_multiplier())
         sim.emit("doctor_start", pid, unit="TRIAGE", kind="team_triage")
     return True
@@ -246,7 +246,14 @@ def disposition(sim, pid: int, unit: str):
         target = outcome.upper()
         pool = sim.beds[target]
         request = pool.request(pid, sim.priority_fn)
-        yield request
+        try:
+            yield request
+        except simpy.Interrupt as exc:
+            if exc.cause != "uhcd_reclaim" or target != "UHCD":
+                raise
+            yield sim._hallway_requests[pid]
+            sim._hallway_requests.pop(pid, None)
+            sim._uhcd_hallway.discard(pid)
         sim.leave(pid, unit)
         sim.beds[unit].release(pid)
         sim.enter(pid, target)

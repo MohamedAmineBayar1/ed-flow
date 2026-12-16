@@ -20,6 +20,9 @@ def check_decision(p: Patient, d: PatientDecision, s: EDState, *, cfg: Scoring |
 
 
 def check_move(m: Move, s: EDState, records) -> tuple[bool, str]:
+    patient_targeted = m.kind in ("to_fast_track", "move_boarders", "lend_bed")
+    if patient_targeted and len(set(m.patient_ids)) != len(m.patient_ids):
+        return False, "patient no longer eligible"
     if m.kind in ("to_fast_track", "move_boarders"):
         ids = m.patient_ids
         for pid in ids:

@@ -61,9 +61,11 @@ class BedPool:
         self.holders.remove(patient_id)
         self._serve()
 
-    def cancel(self, patient_id: int) -> None:
+    def cancel(self, patient_id: int) -> bool:
         """Withdraw a waiting (not yet granted) request."""
+        before = len(self._queue)
         self._queue = [r for r in self._queue if r.patient_id != patient_id]
+        return len(self._queue) < before
 
     def _serve(self) -> None:
         while self._queue and self.used < self._capacity:

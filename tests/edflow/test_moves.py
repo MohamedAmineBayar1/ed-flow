@@ -64,6 +64,49 @@ def test_to_fast_track_requeues_a_box_waiter():
     assert 21 not in sim.beds["BOX"].waiting
 
 
+def test_duplicate_target_ids_rejected_without_interrupting_process():
+    cfg = dataclasses.replace(EDConfig.default(), capacities=dataclasses.replace(
+        EDConfig.default().capacities, box=0, fast_track=1))
+    sim = EDSimulation(cfg, None, BoxPolicy(cfg), 11)
+    sim.add_patient(patient(51, 0, Level.L5, simple_case=True))
+    sim.step(30)
+    move = Move("to_fast_track", (51, 51))
+    assert sim.apply_move(move) == (False, "patient no longer eligible")
+    sim.step(100)
+
+
+def test_team_triage_costs_doctor_but_not_another_box():
+    sim = simulation(scenario=SCENARIOS["triage_absent"])
+    sim.step(1500)
+    assert sim.apply_move(Move("open_triage_post")) == (True, "")
+    assert sim.apply_move(Move("team_triage_on")) == (True, "")
+    assert sim.beds["BOX"].capacity == 7
+    assert sim.doctors.capacity == 2  # night shift has 3 doctors; team triage uses one
+
+
+def test_l1_waits_ahead_of_queued_l2_without_a_lent_bed():
+    base = EDConfig.default()
+    cfg = dataclasses.replace(base,
+        capacities=dataclasses.replace(base.capacities, sauv=1),
+        staff=dataclasses.replace(base.staff, doctors_day=0, doctors_night=0))
+    scenario = dataclasses.replace(SCENARIOS["normal_weekday"], arrival_multiplier=0,
+                                   ward_release_multiplier=0)
+    sim = EDSimulation(cfg, scenario, ReclaimPolicy(cfg), 37)
+    sim.add_patient(patient(61, 0, Level.L2, outcome="home"))
+    sim.step(40)
+    assert sim.beds["SAUV"].holders == [61]
+    sim.add_patient(patient(62, sim.now, Level.L2, outcome="home"))
+    sim.step(sim.now + 40)
+    assert 62 in sim.beds["SAUV"].waiting
+    sim.add_patient(patient(63, sim.now, Level.L1, stable=False))
+    sim.step(sim.now + 0.001)
+    assert 63 in sim.beds["SAUV"].waiting
+    assert sim._lent == []
+    sim.beds["SAUV"].release(61)
+    assert sim.beds["SAUV"].holders == [63]
+    assert 62 in sim.beds["SAUV"].waiting
+
+
 def test_move_boarders_releases_ed_bed():
     sim = simulation(scenario=dataclasses.replace(SCENARIOS["normal_weekday"],
                                                    arrival_multiplier=0, ward_release_multiplier=0))
@@ -98,15 +141,14 @@ def test_l1_reclaims_lent_sauv_bed_immediately():
     sim.add_patient(patient(43, 0, Level.L3A, outcome="uhcd"))
     for minute in range(1, 301):
         sim.step(float(minute))
-        if len(sim.beds["UHCD"].holders) == 1 and sim.beds["SAUV"].used == 1:
+        if len(sim.beds["UHCD"].holders) == 1 and sim.beds["UHCD"].waiting and sim.beds["SAUV"].used == 1:
             break
     assert len(sim.beds["UHCD"].holders) == 1
+    assert sim.beds["UHCD"].waiting
+    waiter = sim.beds["UHCD"].waiting[0]
     assert sim.apply_move(Move("lend_bed", params={"from": "SAUV", "to": "UHCD"})) == (True, "")
-    for minute in range(int(sim.now) + 1, 401):
-        sim.step(float(minute))
-        if len(sim.beds["UHCD"].holders) == 2:
-            break
-    assert len(sim.beds["UHCD"].holders) == 2
+    assert waiter in sim.beds["UHCD"].holders
+    assert not any(unit == "UHCD" and end is None for unit, _, end in sim.records[waiter].units)
     arrival_time = sim.now
     sim.add_patient(patient(44, arrival_time, Level.L1, stable=False))
     sim.step(arrival_time + 0.001)
