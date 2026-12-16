@@ -48,6 +48,8 @@ def test_triage_absent_window_activates_and_expires():
     sim = EDSimulation(EDConfig.default(), SCENARIOS["triage_absent"], None, seed=1)
     sim.step(1500)
     assert sim.triage_nurses.capacity == 0
+    sim.step(2040)  # day 1 10:00: one day post instead of two
+    assert sim.triage_nurses.capacity == 1
     sim.step(2940)
     assert sim.triage_nurses.capacity == 1
     changes = [e for e in sim.log.all if e.kind == "staff_change" and e.data.get("window")]
