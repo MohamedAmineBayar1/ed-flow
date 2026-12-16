@@ -3,7 +3,7 @@ import { getBenchmark } from '../api.js'
 import { Card } from '../components/Card.jsx'
 import { CiBar } from '../components/CiBar.jsx'
 import { LevelBadge } from '../components/LevelBadge.jsx'
-import { fmtMin, fmtPct } from '../format.js'
+import { fmtChange, fmtMin, fmtPct } from '../format.js'
 
 const ORDER = ['normal_weekday', 'weekend', 'morning_peak', 'night_shift', 'low_volume', 'flu_surge', 'heat_wave', 'mci_small', 'mci_large', 'staff_sickness', 'triage_absent', 'imaging_downtime', 'bed_block', 'boarding_crisis', 'flu_plus_bed_block']
 const LEVELS = ['1', '2', '3A', '3B', '4', '5']
@@ -36,7 +36,8 @@ function ChangeCell({ metric, kind, lowerIsBetter }) {
   const mean = formatSigned(metric.diff?.mean, kind)
   const ci = metric.diff?.ci
   const interval = ci == null || !Number.isFinite(ci) ? '' : ` ± ${kind === 'pct' ? fmtPct(ci).replace('%', '') : fmtMin(ci).replace(' min', '')}`
-  return <div style={{ color, fontWeight: 600, whiteSpace: 'nowrap' }}>{mean}{interval}{!significant && <small style={{ display: 'block', fontWeight: 400 }}>not significant</small>}</div>
+  const relative = kind === 'min' ? fmtChange(metric.rel_change?.mean, metric.rel_change?.ci) : null
+  return <div style={{ color, fontWeight: 600, whiteSpace: 'nowrap' }}>{mean}{interval}{relative && relative !== '–' && <small style={{ display: 'block', fontWeight: 500 }}>{relative}</small>}{!significant && <small style={{ display: 'block', fontWeight: 400 }}>not significant</small>}</div>
 }
 
 function MetricCell({ scenario, name, kind, lowerIsBetter }) {

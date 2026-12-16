@@ -108,6 +108,7 @@ def _seed_set(seeds: list[int]) -> str:
 
 
 def run_benchmark(scenario_keys, seeds, cfg: EDConfig, out_dir: Path, workers: int = os.cpu_count()) -> dict:
+    commit, dirty = _git_info()  # provenance of the code that actually runs, taken before any work starts
     scenarios, seed_values = sorted(scenario_keys), sorted(seeds)
     unknown = set(scenarios) - SCENARIOS.keys()
     if unknown:
@@ -138,7 +139,6 @@ def run_benchmark(scenario_keys, seeds, cfg: EDConfig, out_dir: Path, workers: i
             metrics[name] = {"fixed": fixed_summary, "agents": agent_summary, "diff": diff_summary,
                              "rel_change": rel_summary, "significant": significant, "n": len(diffs)}
         scenario_data[key] = {"title": SCENARIOS[key].title, "version": SCENARIOS[key].version, "metrics": metrics}
-    commit, dirty = _git_info()
     params_hash = hashlib.sha256(json.dumps(dataclasses.asdict(cfg), sort_keys=True, default=str).encode()).hexdigest()
     summary = {"seeds": seed_values, "seed_set": _seed_set(seed_values), "days": cfg.sim.days,
                "warmup_min": cfg.sim.warmup_min, "git_commit": commit, "git_dirty": dirty,
