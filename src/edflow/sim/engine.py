@@ -24,9 +24,6 @@ from edflow.sim.beds import BedPool
 from edflow.sim.events import Event, EventLog
 from edflow.sim.state import UNITS, EDState, WaitingInfo
 
-DAY_START_H, NIGHT_START_H = 7, 19
-RECENT_MIN = 60  # window of the "recent" indicators in the snapshot
-
 
 def apply_overrides(config: EDConfig, scenario: Scenario | None) -> EDConfig:
     """Return `config` with the scenario's capacity and staff overrides applied."""
@@ -39,8 +36,9 @@ def apply_overrides(config: EDConfig, scenario: Scenario | None) -> EDConfig:
     )
 
 
-def is_day(t: float) -> bool:
-    return DAY_START_H <= (t // 60) % 24 < NIGHT_START_H
+def is_day(t: float, config: EDConfig) -> bool:
+    tm = config.timing
+    return tm.day_start_h <= (t // 60) % 24 < tm.night_start_h
 
 
 class EDSimulation:
@@ -58,7 +56,9 @@ class EDSimulation:
         # same patients whatever the policy does. Routing randomness goes to the policy.
         self.arrival_rng = random.Random(f"{seed}:arrivals")
         self.burst_rng = random.Random(f"{seed}:bursts")
-        self.service_rng = random.Random(f"{seed}:service")
+        # Service times come from one stream per patient, so a patient's durations do not
+        # depend on the order in which the policy makes events happen.
+        self._service_rngs: dict[int, random.Random] = {}
         self.routing_rng = random.Random(f"{seed}:routing")
         self.policy = policy if policy is not None else FixedRulesPolicy(self.config)
         if hasattr(self.policy, "rng"):
@@ -110,12 +110,13 @@ class EDSimulation:
         return new
 
     def add_patient(self, p: Patient) -> None:
-        """Inject a patient who arrives at `p.arrival` (now if already past)."""
+        """Inject a patient who arrives at `p.arrival` (now, with arrival reset, if already past)."""
         if p.id in self.records:
             raise ValueError(f"patient {p.id} already exists")
         self._next_id = max(self._next_id, p.id + 1)
         if p.arrival <= self.env.now:
-            self._admit(p)
+            # A past arrival time would make waits and the LWBS deadline start in the past.
+            self._admit(dataclasses.replace(p, arrival=self.env.now))
         else:
             def later():
                 yield self.env.timeout(p.arrival - self.env.now)
@@ -129,6 +130,13 @@ class EDSimulation:
         return self._snap
 
     # --- helpers used by the flow phases -------------------------------------------------
+
+    def service_rng(self, pid: int) -> random.Random:
+        """The patient's own service-time stream (common random numbers across policies)."""
+        rng = self._service_rngs.get(pid)
+        if rng is None:
+            rng = self._service_rngs[pid] = random.Random(f"{self.seed}:service:{pid}")
+        return rng
 
     def emit(self, kind: str, pid: int | None, /, **data) -> None:
         self._version += 1
@@ -186,7 +194,7 @@ class EDSimulation:
 
     def _apply_shift(self) -> None:
         caps, staff = self.config.capacities, self.config.staff
-        day = is_day(self.env.now)
+        day = is_day(self.env.now, self.config)
         self.triage_nurses.capacity = caps.triage_day if day else caps.triage_night
         self.doctors.capacity = staff.doctors_day if day else staff.doctors_night
 
@@ -194,7 +202,7 @@ class EDSimulation:
         while True:
             t = self.env.now
             minute_of_day = t % 1440
-            day_start, night_start = DAY_START_H * 60, NIGHT_START_H * 60
+            day_start, night_start = self.config.timing.day_start_h * 60, self.config.timing.night_start_h * 60
             if minute_of_day < day_start:
                 nxt = t - minute_of_day + day_start
             elif minute_of_day < night_start:
@@ -203,7 +211,7 @@ class EDSimulation:
                 nxt = t - minute_of_day + 1440 + day_start
             yield self.env.timeout(nxt - t)
             self._apply_shift()  # a capacity increase serves waiting requests at once
-            self.emit("staff_change", None, shift="day" if is_day(self.env.now) else "night",
+            self.emit("staff_change", None, shift="day" if is_day(self.env.now, self.config) else "night",
                       doctors=self.doctors.capacity, triage_nurses=self.triage_nurses.capacity)
 
     def _arrival_loop(self):
@@ -226,10 +234,10 @@ class EDSimulation:
             self._admit(self._generator.make(self._new_id(), self.env.now, mix))
 
     def _burst(self, start: float, count: int, level: Level):
-        """`count` extra patients of `level`, evenly spread over 60 minutes from `start`."""
+        """`count` extra patients of `level`, evenly spread over `timing.burst_spread_min` from `start`."""
         mix = Mix(levels={level: 1.0})
         for i in range(count):
-            t = start + 60.0 * i / count
+            t = start + self.config.timing.burst_spread_min * i / count
             if t > self.env.now:
                 yield self.env.timeout(t - self.env.now)
             self._admit(self._burst_generator.make(self._new_id(), self.env.now, mix))
@@ -248,7 +256,7 @@ class EDSimulation:
 
     def _build_snapshot(self) -> EDState:
         now = self.env.now
-        horizon = now - RECENT_MIN
+        horizon = now - self.config.timing.recent_window_min
         while self._arrivals and self._arrivals[0] <= horizon:
             self._arrivals.popleft()
         for q in (self._triage_delays, self._doctor_delays):

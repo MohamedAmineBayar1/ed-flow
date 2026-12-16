@@ -212,6 +212,16 @@ def test_common_random_numbers_across_policies():
     assert arrivals(a) == arrivals(b)
     assert [r.patient for r in a.records.values()] == [r.patient for r in b.records.values()]
 
+    def durations(sim, unit):
+        return {pid: round(end - start, 9) for pid, r in sim.records.items()
+                for u, start, end in r.units if u == unit and end is not None}
+
+    for unit in ("REG", "TRIAGE"):
+        da, db = durations(a, unit), durations(b, unit)
+        shared = da.keys() & db.keys()
+        assert len(shared) > 50
+        assert all(da[pid] == db[pid] for pid in shared)
+
 
 def test_routing_rng_is_injected_into_policy():
     c = EDConfig.default()

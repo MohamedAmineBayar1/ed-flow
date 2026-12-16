@@ -5,7 +5,7 @@ Each care phase ends with the patient still in their last unit, holding its plac
 USR and ward boarding; for now every patient leaves after front-door care.
 
 The functions take the `EDSimulation` (`sim`) and use its helpers: `enter`,
-`leave`, `emit`, `set_stage`, `priority_fn`, the pools and `service_rng`.
+`leave`, `emit`, `set_stage`, `priority_fn`, the pools and `service_rng(pid)`.
 """
 
 import math
@@ -92,7 +92,7 @@ def patient_flow(sim, pid: int):
 
 def _parallel_registration(sim, pid: int):
     yield sim.registration.request(pid, _fifo)
-    yield sim.env.timeout(_triangular(sim.service_rng, sim.config.durations.registration))
+    yield sim.env.timeout(_triangular(sim.service_rng(pid), sim.config.durations.registration))
     sim.registration.release(pid)
     sim.emit("registered", pid, parallel=True)
 
@@ -101,7 +101,7 @@ def registration(sim, pid: int):
     if not (yield from acquire(sim, pid, sim.registration, "triage", _fifo)):
         return False
     sim.enter(pid, "REG")
-    yield sim.env.timeout(_triangular(sim.service_rng, sim.config.durations.registration))
+    yield sim.env.timeout(_triangular(sim.service_rng(pid), sim.config.durations.registration))
     sim.leave(pid, "REG")
     sim.registration.release(pid)
     sim.emit("registered", pid, parallel=False)
@@ -113,7 +113,7 @@ def triage(sim, pid: int):
         return False
     sim.note_triage_start(pid)
     sim.enter(pid, "TRIAGE")
-    yield sim.env.timeout(_triangular(sim.service_rng, sim.config.durations.triage))
+    yield sim.env.timeout(_triangular(sim.service_rng(pid), sim.config.durations.triage))
     sim.leave(pid, "TRIAGE")
     sim.triage_nurses.release(pid)
     sim.records[pid].triage_end = sim.env.now
@@ -126,7 +126,7 @@ def _see_doctor(sim, pid: int, unit: str, mean: float, kind: str):
         sim.note_doctor_first(pid)
     sim.emit("doctor_start", pid, unit=unit, kind=kind)
     d = sim.config.durations
-    yield sim.env.timeout(_lognormal(sim.service_rng, mean, d.consult_sigma))
+    yield sim.env.timeout(_lognormal(sim.service_rng(pid), mean, d.consult_sigma))
     sim.doctors.release(pid)
 
 
@@ -138,7 +138,7 @@ def sauv(sim, pid: int):
     if not (yield from acquire(sim, pid, sim.doctors, "doctor", held=(("SAUV", bed),))):
         return None
     start = sim.env.now
-    stay = _triangular(sim.service_rng, sim.config.durations.sauv)
+    stay = _triangular(sim.service_rng(pid), sim.config.durations.sauv)
     yield from _see_doctor(sim, pid, "SAUV", sim.config.durations.consult_mean, "first")
     remaining = start + stay - sim.env.now
     if remaining > 0:
@@ -171,10 +171,10 @@ def tests(sim, pid: int):
     sim.enter(pid, "OBS")
     sim.emit("test_start", pid, lab=p.needs_lab, imaging=p.imaging)
     # Lab and imaging run in parallel; results are ready when the slower one is.
-    delay = sim.service_rng.expovariate(1 / d.lab_mean) if p.needs_lab else 0.0
+    delay = sim.service_rng(pid).expovariate(1 / d.lab_mean) if p.needs_lab else 0.0
     if p.imaging:
         mean = d.imaging_mean[p.imaging] * sim.imaging_multiplier()
-        delay = max(delay, sim.service_rng.expovariate(1 / mean))
+        delay = max(delay, sim.service_rng(pid).expovariate(1 / mean))
     yield sim.env.timeout(delay)
     sim.emit("test_end", pid)
     yield from acquire(sim, pid, sim.doctors, "doctor")
@@ -192,7 +192,7 @@ def fast_track(sim, pid: int):
         return None
     sim.note_doctor_first(pid)
     sim.emit("doctor_start", pid, unit="FAST_TRACK", kind="first")
-    yield sim.env.timeout(_triangular(sim.service_rng, sim.config.durations.fast_track))
+    yield sim.env.timeout(_triangular(sim.service_rng(pid), sim.config.durations.fast_track))
     sim.fast_track_staff.release(pid)
     return "FAST_TRACK"
 

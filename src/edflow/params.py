@@ -140,6 +140,14 @@ class Ward:
 
 
 @dataclass(frozen=True)
+class Timing:
+    day_start_h: int = 7  # [A] Day shift start hour (§4.2a).
+    night_start_h: int = 19  # [A] Night shift start hour (§4.2a).
+    recent_window_min: int = 60  # [A] Window of the "recent" snapshot indicators (§5.3).
+    burst_spread_min: float = 60  # [A] A scenario burst is spread over this many minutes (§6.1).
+
+
+@dataclass(frozen=True)
 class Sim:
     days: int = 3  # [A] Benchmark run duration (§6.2).
     warmup_min: int = 1440  # [A] Warm-up duration (§6.2).
@@ -157,6 +165,7 @@ class EDConfig:
     supervisor: Supervisor = field(default_factory=Supervisor)
     scoring: Scoring = field(default_factory=Scoring)
     ward: Ward = field(default_factory=Ward)
+    timing: Timing = field(default_factory=Timing)
     sim: Sim = field(default_factory=Sim)
 
     @classmethod
