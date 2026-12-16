@@ -76,6 +76,7 @@ def test_validation(tmp_path):
         assert c.post("/api/batch", json={"scenario": "nope", "seeds": 1}).status_code == 404
 
 
+@pytest.mark.slow
 def test_batch_finishes(tmp_path):
     base = EDConfig.default()
     cfg = replace(base, sim=replace(base.sim, days=2),

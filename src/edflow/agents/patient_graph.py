@@ -24,11 +24,11 @@ class PatientGraphState(TypedDict, total=False):
     rejection: str
 
 
-def _fast_track_eligible(p: Patient) -> bool:
+def fast_track_eligible(p: Patient) -> bool:
     return p.level is Level.L5 or (p.level is Level.L4 and p.simple_case and not p.needs_stretcher)
 
 
-def _has_free(s: EDState, unit: str) -> bool:
+def has_free(s: EDState, unit: str) -> bool:
     used, capacity = s.occupancy.get(unit, (0, 0))
     return used < capacity
 
@@ -37,7 +37,7 @@ def build_patient_graph(cfg: EDConfig, routing: Callable | None = None, fixed_po
     """Build the compiled graph once; routing override is a test/integration seam."""
     def triage(state: PatientGraphState):
         p, s = state["patient"], state["ed_state"]
-        eligible = _fast_track_eligible(p) and _has_free(s, "FAST_TRACK")
+        eligible = fast_track_eligible(p) and has_free(s, "FAST_TRACK")
         return {"level": p.level,
                 "score": priority_score(p.level, 0, eligible, cfg.scoring)}
 
@@ -58,7 +58,7 @@ def build_patient_graph(cfg: EDConfig, routing: Callable | None = None, fixed_po
         elif level is Level.L5 or (level is Level.L4 and p.simple_case and not p.needs_stretcher):
             ft_waiting = sum(w.stage == "fast_track" for w in s.waiting)
             if (level is Level.L4 and ft_waiting >= cfg.supervisor.fast_track_waiting_threshold
-                    and _has_free(s, "BOX")):
+                    and has_free(s, "BOX")):
                 unit, reason = "BOX", "level 4 simple: box congestion"
             else:
                 unit, reason = "FAST_TRACK", f"level {level.value}: fast track"

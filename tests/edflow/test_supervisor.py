@@ -99,6 +99,7 @@ def test_fixed_policy_event_log_unchanged(normal_seed1_runs):
     assert digest == "bf20931cb1942e3af93322f7f3e9b6c65f15ebdbbb474b9053cebd3e350d2a28"
 
 
+@pytest.mark.slow
 def test_triage_absent_recovers():
     cfg = EDConfig.default()
     fixed = run_simulation(cfg, SCENARIOS["triage_absent"], FixedRulesPolicy(cfg), seed=1, days=2)
@@ -120,6 +121,7 @@ def test_triage_posts_have_hold_and_hysteresis(normal_seed1_runs):
     assert median(durations) >= cfg.supervisor.triage_post_min_hold
 
 
+@pytest.mark.slow
 def test_bed_lends_do_not_churn_or_refire_while_lent():
     cfg = EDConfig.default()
     result = run_simulation(cfg, SCENARIOS["normal_weekday"], AgentPolicy(cfg), seed=3, days=3)
@@ -210,6 +212,7 @@ def _l1_seed_pair(scenario_name, seed):
     return waits
 
 
+@pytest.mark.slow
 def test_l1_door_to_doctor_not_regressed_across_tuning_seeds(normal_seed1_runs):
     jobs = [(scenario, seed) for scenario in ("normal_weekday", "mci_large") for seed in range(1, 6)]
     jobs.remove(("normal_weekday", 1))

@@ -21,6 +21,7 @@ def test_common_random_numbers():
     assert result["arrival_sequences"]["fixed"] == result["arrival_sequences"]["agents"]
 
 
+@pytest.mark.slow
 def test_smoke(tmp_path):
     cfg = replace(EDConfig.default(), sim=replace(EDConfig.default().sim, days=1, warmup_min=0))
     result = run_benchmark(["normal_weekday", "mci_small"], [1, 2], cfg, tmp_path, workers=1)
@@ -32,6 +33,7 @@ def test_smoke(tmp_path):
     assert (tmp_path / "runs.jsonl").exists()
 
 
+@pytest.mark.slow
 def test_worker_count_is_deterministic(tmp_path):
     cfg = replace(EDConfig.default(), sim=replace(EDConfig.default().sim, days=1))
     one = run_benchmark(["low_volume"], [1, 2], cfg, tmp_path / "one", workers=1)

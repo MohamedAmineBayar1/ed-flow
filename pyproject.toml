@@ -26,3 +26,5 @@ include = ["edflow*"]
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests/edflow"]
+markers = ["slow: long simulation tests (run with -m slow or -m \"\")"]
+addopts = "-m \"not slow\""

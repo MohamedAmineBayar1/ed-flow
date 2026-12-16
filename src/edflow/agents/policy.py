@@ -3,7 +3,7 @@
 import random
 from typing import Literal
 
-from edflow.agents.patient_graph import build_patient_graph, _fast_track_eligible, _has_free
+from edflow.agents.patient_graph import build_patient_graph, fast_track_eligible, has_free
 from edflow.agents.scoring import priority_score
 from edflow.model.patient import Patient
 from edflow.params import EDConfig
@@ -62,7 +62,7 @@ class AgentPolicy:
     def priority(self, p: Patient, waited: float, s: EDState) -> float:
         if p.level is Level.L1:
             return float("inf")
-        route_free = _fast_track_eligible(p) and _has_free(s, "FAST_TRACK")
+        route_free = fast_track_eligible(p) and has_free(s, "FAST_TRACK")
         return priority_score(p.level, waited, route_free, self.config.scoring)
 
     def supervise(self, s: EDState, trigger: str) -> list[Move]:

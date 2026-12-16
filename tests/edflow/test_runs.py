@@ -35,6 +35,7 @@ def test_lab_lockstep_same_arrivals_and_json_tick():
     json.dumps(payload, allow_nan=False)
 
 
+@pytest.mark.slow
 def test_pause_stops_time_and_lab_finished_flag():
     run = LabRun("normal_weekday", 1)
     run.pause()
