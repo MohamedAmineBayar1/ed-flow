@@ -54,13 +54,13 @@ def patient(pid, arrival, level, **kw):
 
 def test_l1_never_waits_for_registration():
     # Two extra L1 (one by night, one by day) so the run surely has some.
-    sim = run(scenario=scen(bursts=((100.0, 1, Level.L1), (700.0, 1, Level.L1))))
+    sim = run(cfg(capacities={"sauv": 20}), scenario=scen(bursts=((100.0, 1, Level.L1), (700.0, 1, Level.L1))))
     l1 = [pid for pid, r in sim.records.items() if r.patient.level is Level.L1]
     assert l1
     for pid in l1:
         enters = events(sim, "unit_enter", pid)
         assert enters[0].data["unit"] == "SAUV"
-        assert enters[0].t >= sim.records[pid].patient.arrival
+        assert enters[0].t == sim.records[pid].patient.arrival
         assert not any(e.data["unit"] == "REG" for e in enters)
 
 

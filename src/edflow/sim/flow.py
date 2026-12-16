@@ -207,8 +207,8 @@ def disposition(sim, pid: int, unit: str):
     if outcome in ("uhcd", "usr"):
         target = outcome.upper()
         pool = sim.beds[target]
-        if not (yield from acquire(sim, pid, pool, "bed")):
-            return
+        request = pool.request(pid, sim.priority_fn)
+        yield request
         sim.leave(pid, unit)
         sim.beds[unit].release(pid)
         sim.enter(pid, target)
@@ -223,26 +223,12 @@ def disposition(sim, pid: int, unit: str):
         yield sim.env.timeout(stay)
         sim.leave(pid, target)
         pool.release(pid)
-        r.departed = sim.env.now
-        sim.emit("departure", pid, outcome=outcome, from_unit=target)
+        sim._depart(pid, outcome, target)
         return
     if outcome in ("ward", "icu"):
-        r.admit_decision = sim.env.now
-        if sim._free_ward_beds:
-            sim._free_ward_beds -= 1
-            sim.leave(pid, unit)
-            sim.beds[unit].release(pid)
-            r.departed = sim.env.now
-            sim.emit("departure", pid, outcome=outcome, from_unit=unit)
-            return
-        sim._ward_boarders.append((r.admit_decision, sim._board_seq, pid, unit, outcome))
-        sim._board_seq += 1
-        sim._ward_boarders.sort()
-        sim.emit("board", pid, outcome=outcome, from_unit=unit)
-        yield sim.env.event()
+        yield from sim.board_for_ward(pid, unit, outcome)
         return
     sim.leave(pid, unit)
     sim.beds[unit].release(pid)
-    r.departed = sim.env.now
-    sim.emit("departure", pid, outcome=outcome, from_unit=unit)
+    sim._depart(pid, outcome, unit)
     return
