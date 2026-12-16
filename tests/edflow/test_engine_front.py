@@ -60,7 +60,8 @@ def test_l1_never_waits_for_registration():
     for pid in l1:
         enters = events(sim, "unit_enter", pid)
         assert enters[0].data["unit"] == "SAUV"
-        assert enters[0].t == sim.records[pid].patient.arrival
+        assert enters[0].t >= sim.records[pid].patient.arrival
+        assert not any(e.data["unit"] == "REG" for e in enters)
 
 
 def test_l5_goes_to_fast_track():
@@ -137,7 +138,7 @@ def test_tests_path_goes_through_obs_and_reassessment():
     assert tested
     for pid in tested:
         units = [u for u, _, _ in sim.records[pid].units]
-        assert units[-2:] == ["BOX", "OBS"]
+        assert units.index("OBS") == units.index("BOX") + 1
         starts = events(sim, "doctor_start", pid)
         assert [e.data["kind"] for e in starts] == ["first", "reassess"]
         obs_enter = next(e.t for e in events(sim, "unit_enter", pid) if e.data["unit"] == "OBS")
@@ -265,7 +266,8 @@ def test_snapshot_fills_every_field():
     assert s.arrivals_last_hour > 0
     assert s.triage_delay_recent >= 0
     assert set(s.flex_free) == {"doctor", "nurse"}
-    assert s.boarders == () and s.lent == () and s.team_triage_on is False and s.extra_triage_posts == 0
+    assert all(pid in sim.records for pid in s.boarders)
+    assert s.lent == () and s.team_triage_on is False and s.extra_triage_posts == 0
     for w in s.waiting:
         assert w.stage in ("triage", "doctor", "fast_track", "bed")
         assert w.waited >= 0
@@ -281,5 +283,6 @@ def test_doctor_first_recorded_at_consultation_start():
 
 
 def test_run_simulation_days():
-    sim = run_simulation(EDConfig.default(), None, FixedRulesPolicy(), seed=1, days=1)
-    assert sim.now == 1440 and sim.records
+    result = run_simulation(EDConfig.default(), None, FixedRulesPolicy(), seed=1, days=1)
+    assert result.sim.now == 1440 and result.records
+    assert result.metrics and result.log.all

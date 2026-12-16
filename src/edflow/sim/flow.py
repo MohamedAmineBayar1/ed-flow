@@ -198,11 +198,51 @@ def fast_track(sim, pid: int):
 
 
 def disposition(sim, pid: int, unit: str):
-    """After front-door care. Task 6 inserts UHCD / USR / ward boarding here."""
+    """Route completed front-door care to home, downstream units, or ward boarding."""
+    r = sim.records[pid]
+    outcome = r.patient.outcome
+    if outcome == "uhcd" and not r.patient.stable:
+        sim.emit("safety_reroute", pid, from_outcome="uhcd", to_outcome="ward")
+        outcome = "ward"
+    if outcome in ("uhcd", "usr"):
+        target = outcome.upper()
+        pool = sim.beds[target]
+        if not (yield from acquire(sim, pid, pool, "bed")):
+            return
+        sim.leave(pid, unit)
+        sim.beds[unit].release(pid)
+        sim.enter(pid, target)
+        if target == "UHCD":
+            mean, sigma = sim.config.durations.uhcd_median, sim.config.durations.uhcd_sigma
+            mu = math.log(mean)
+        else:
+            mean, sigma = sim.config.durations.usr_mean, sim.config.durations.usr_sigma
+            mu = math.log(mean) - sigma ** 2 / 2
+        stay = min(sim.service_rng(pid).lognormvariate(mu, sigma),
+                   sim.config.durations.uhcd_cap if target == "UHCD" else sim.config.durations.usr_cap)
+        yield sim.env.timeout(stay)
+        sim.leave(pid, target)
+        pool.release(pid)
+        r.departed = sim.env.now
+        sim.emit("departure", pid, outcome=outcome, from_unit=target)
+        return
+    if outcome in ("ward", "icu"):
+        r.admit_decision = sim.env.now
+        if sim._free_ward_beds:
+            sim._free_ward_beds -= 1
+            sim.leave(pid, unit)
+            sim.beds[unit].release(pid)
+            r.departed = sim.env.now
+            sim.emit("departure", pid, outcome=outcome, from_unit=unit)
+            return
+        sim._ward_boarders.append((r.admit_decision, sim._board_seq, pid, unit, outcome))
+        sim._board_seq += 1
+        sim._ward_boarders.sort()
+        sim.emit("board", pid, outcome=outcome, from_unit=unit)
+        yield sim.env.event()
+        return
     sim.leave(pid, unit)
     sim.beds[unit].release(pid)
-    r = sim.records[pid]
     r.departed = sim.env.now
-    sim.emit("departure", pid, outcome=r.patient.outcome, from_unit=unit)
+    sim.emit("departure", pid, outcome=outcome, from_unit=unit)
     return
-    yield  # generator

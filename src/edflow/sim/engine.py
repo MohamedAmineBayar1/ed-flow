@@ -7,8 +7,10 @@ SAUV / box / fast track, tests, disposition) live in `edflow.sim.flow`.
 
 import dataclasses
 import random
+import math
 from collections import deque
 from statistics import fmean
+from dataclasses import dataclass
 
 import simpy
 
@@ -23,6 +25,15 @@ from edflow.sim import flow
 from edflow.sim.beds import BedPool
 from edflow.sim.events import Event, EventLog
 from edflow.sim.state import UNITS, EDState, WaitingInfo
+from edflow.sim.metrics import compute_metrics
+
+
+@dataclass
+class SimResult:
+    records: list[PatientRecord]
+    metrics: dict
+    log: EventLog
+    sim: "EDSimulation"
 
 
 def apply_overrides(config: EDConfig, scenario: Scenario | None) -> EDConfig:
@@ -77,6 +88,8 @@ class EDSimulation:
             "BOX": BedPool(env, "BOX", caps.box),
             "FAST_TRACK": BedPool(env, "FAST_TRACK", caps.fast_track),
             "OBS": BedPool(env, "OBS", caps.obs),
+            "UHCD": BedPool(env, "UHCD", caps.uhcd),
+            "USR": BedPool(env, "USR", caps.usr),
         }
         self._apply_shift()
 
@@ -87,11 +100,20 @@ class EDSimulation:
         self._triage_delays: deque[tuple[float, float]] = deque()  # (triage start, delay)
         self._doctor_delays: deque[tuple[float, Level, float]] = deque()  # (doctor_first, level, delay)
         self._version = 0
+        self._ward_rng = random.Random(f"{seed}:ward")
+        self._ward_boarders = []
+        self._board_seq = 0
+        self._free_ward_beds = 0
+        self._occupancy_area = {u: 0.0 for u in UNITS}
+        self._occupancy_time = 0.0
+        self._last_occ_t = 0.0
         self._snap_key: tuple | None = None
         self._snap: EDState | None = None
 
         env.process(self._shift_loop())
         env.process(self._arrival_loop())
+        env.process(self._ward_release_loop())
+        env.process(self._occupancy_loop())
         for start, count, level in (scenario.bursts if scenario else ()):
             env.process(self._burst(start, count, level))
 
@@ -108,6 +130,33 @@ class EDSimulation:
         new = self.log.since(self._cursor)
         self._cursor = len(self.log.all)
         return new
+
+    def _occupancy_loop(self):
+        while True:
+            yield self.env.timeout(1)
+            now = self.env.now
+            warmup = self.config.sim.warmup_min
+            if now > warmup:
+                for unit in UNITS:
+                    self._occupancy_area[unit] += self._unit_count[unit]
+                self._occupancy_time += 1
+
+    def _ward_release_loop(self):
+        multiplier = self.scenario.ward_release_multiplier if self.scenario else 1.0
+        rate = self.config.ward.release_rate_per_hour * multiplier / 60
+        if rate <= 0:
+            return
+        while True:
+            yield self.env.timeout(self._ward_rng.expovariate(rate))
+            if self._ward_boarders:
+                _, _, pid, unit, outcome = self._ward_boarders.pop(0)
+                self.leave(pid, unit)
+                self.beds[unit].release(pid)
+                rec = self.records[pid]
+                rec.departed = self.env.now
+                self.emit("departure", pid, outcome=outcome, from_unit=unit)
+            elif self._free_ward_beds < self.config.ward.max_free_beds:
+                self._free_ward_beds += 1
 
     def add_patient(self, p: Patient) -> None:
         """Inject a patient who arrives at `p.arrival` (now, with arrival reset, if already past)."""
@@ -267,7 +316,7 @@ class EDSimulation:
         capacity = {
             "REG": self.registration.capacity, "TRIAGE": self.triage_nurses.capacity,
             **{unit: pool.capacity for unit, pool in self.beds.items()},
-            "UHCD": caps.uhcd, "USR": caps.usr, "WARD_OVERFLOW": caps.ward_overflow,
+            "WARD_OVERFLOW": caps.ward_overflow,
         }
         occupancy = {u: (self._unit_count[u], capacity[u]) for u in UNITS}
 
@@ -297,7 +346,7 @@ class EDSimulation:
             hour=int(now // 60) % 24,
             occupancy=occupancy,
             waiting=tuple(sorted(waiting, key=lambda w: w.id)),
-            boarders=(),
+            boarders=tuple(item[2] for item in sorted(self._ward_boarders)),
             triage_delay_recent=fmean(triage) if triage else 0.0,
             arrivals_last_hour=len(self._arrivals),
             door_to_doctor_recent=d2d,
@@ -309,7 +358,13 @@ class EDSimulation:
 
 
 def run_simulation(config: EDConfig, scenario: Scenario | None = None, policy: Policy | None = None,
-                   seed: int = 1, days: int | None = None) -> EDSimulation:
+                   seed: int = 1, days: int | None = None) -> SimResult:
     sim = EDSimulation(config, scenario, policy, seed)
     sim.step((days if days is not None else config.sim.days) * 1440)
-    return sim
+    occupancy = {}
+    for unit in UNITS:
+        cap = sim.snapshot().occupancy[unit][1]
+        occupancy[unit] = (sim._occupancy_area[unit] / sim._occupancy_time / cap
+                           if sim._occupancy_time and cap > 0 else None)
+    return SimResult(list(sim.records.values()), compute_metrics(list(sim.records.values()), occupancy,
+                     config.sim.warmup_min), sim.log, sim)
