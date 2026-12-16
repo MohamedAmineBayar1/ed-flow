@@ -1,6 +1,7 @@
 """Thread-safe run orchestration for the Simulation Lab and Control Room."""
 
 import math
+import json
 import os
 import threading
 import time
@@ -140,6 +141,14 @@ class ControlRun(_BaseRun):
     def t(self):
         return self.sim.now
 
+    @staticmethod
+    def _move_key(move):
+        return (move.kind, tuple(sorted(move.patient_ids)), json.dumps(move.params, sort_keys=True, default=str))
+
+    def _duplicate_of_pending(self, move):
+        key = self._move_key(move)
+        return any(s.status == "pending" and self._move_key(s.move) == key for s in self.suggestions.values())
+
     def _expire(self, events):
         for suggestion in self.suggestions.values():
             if suggestion.status == "pending" and self.t - suggestion.created_t > self.config.supervisor.suggestion_expiry:
@@ -166,9 +175,13 @@ class ControlRun(_BaseRun):
                     if move is None:
                         continue
                     self._known_ids.add(sid)
-                    payload = {"patient_ids": move.patient_ids, "params": move.params, "reason": move.reason,
-                               "triggers": move.triggers}
-                    self.suggestions[sid] = Suggestion(sid, event.t, move, self.explainer.explain(move.kind, payload))
+                    if self._duplicate_of_pending(move):
+                        # The supervisor re-proposes the same move each cycle while it is pending;
+                        # keep the first card (and its expiry clock) instead of stacking copies.
+                        self.sim.pending_suggestions.pop(int(sid), None)
+                        continue
+                    # The policy's explain node has already turned move.reason into the explanation.
+                    self.suggestions[sid] = Suggestion(sid, event.t, move, move.reason)
                 self._expire(events)
             pending = [to_jsonable(s) for s in self.suggestions.values() if s.status == "pending"]
             recent = [to_jsonable(s) for s in self.suggestions.values() if s.status != "pending"][-20:]

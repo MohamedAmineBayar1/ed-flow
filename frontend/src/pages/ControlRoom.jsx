@@ -5,10 +5,14 @@ import { columnItems, formatClock } from '../controlFormat.js'
 import { UnitColumn } from '../components/UnitColumn.jsx'
 import { SuggestionCard } from '../components/SuggestionCard.jsx'
 
+const minutes = (value) => `${value.toFixed(1)} min`
+const percent = (value) => `${(value * 100).toFixed(1)}%`
 const KPI_FIELDS = [
-  ['waiting_count', 'Waiting'], ['door_to_doctor', 'Door to doctor'], ['door_to_triage', 'Door to triage'],
-  ['critical_within_target_pct', '% critical within target'], ['lwbs', 'LWBS'],
+  ['waiting_count', 'Waiting', (value) => String(value)], ['door_to_doctor_mean', 'Door to doctor', minutes],
+  ['door_to_triage_mean', 'Door to triage', minutes], ['within_target_critical', '% critical within target', percent],
+  ['lwbs_rate', 'LWBS', percent],
 ]
+function formatKpi(value, format) { return value == null || !Number.isFinite(Number(value)) ? '–' : format(Number(value)) }
 
 export function ControlRoom() {
   const [state, dispatch] = useReducer(runReducer, undefined, initialRunState)
@@ -47,7 +51,7 @@ export function ControlRoom() {
   const columns = useMemo(() => columnItems(state.queue, state.occupancy), [state.queue, state.occupancy])
   return <div className="control-room">
     <header className="cr-toolbar">
-      <label>Scenario<select value={scenario} onChange={(e) => setScenario(e.target.value)}>{!scenarios.some((item) => (item.id ?? item.name) === scenario) && <option value="normal_weekday">Normal weekday</option>}{scenarios.map((item) => <option key={item.id ?? item.name} value={item.id ?? item.name}>{item.label ?? item.name ?? item.id}</option>)}</select></label>
+      <label>Scenario<select value={scenario} onChange={(e) => setScenario(e.target.value)}>{!scenarios.some((item) => item.key === scenario) && <option value="normal_weekday">Normal weekday</option>}{scenarios.map((item) => <option key={item.key} value={item.key}>{item.title}</option>)}</select></label>
       <label>Seed<input type="number" value={seed} onChange={(e) => setSeed(e.target.value)} /></label>
       <strong className="cr-clock">{formatClock(state.time)}</strong>
       <button disabled={!runId} onClick={togglePause}>{state.paused ? 'Resume' : 'Pause'}</button>
@@ -55,7 +59,7 @@ export function ControlRoom() {
       <button className="cr-start" onClick={start}>Start</button>
     </header>
     {error && <p className="cr-error" role="alert">{error}</p>}
-    <div className="cr-kpis">{KPI_FIELDS.map(([field, label]) => <article className="cr-kpi" key={field}><small>{label}</small><strong>{state.kpi?.[field] == null || Number.isNaN(state.kpi[field]) ? '–' : field.endsWith('_pct') ? `${state.kpi[field]}%` : state.kpi[field]}</strong></article>)}</div>
+    <div className="cr-kpis">{KPI_FIELDS.map(([field, label, format]) => <article className="cr-kpi" key={field}><small>{label}</small><strong>{formatKpi(state.kpi?.[field], format)}</strong></article>)}</div>
     <div className="cr-layout">
       <div className="cr-board-scroll"><div className="cr-board">{columns.map((column) => <UnitColumn key={column.unit} column={column} />)}</div></div>
       <aside className="cr-rail"><h2>Suggestions</h2>{state.pending.length ? state.pending.map((item) => <SuggestionCard key={item.sid} suggestion={item} runId={runId} time={state.time ?? 0} />) : <p className="cr-muted">No pending suggestions</p>}

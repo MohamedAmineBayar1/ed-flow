@@ -169,3 +169,17 @@ def test_concurrent_tick_and_decide_do_not_raise(monkeypatch):
     for thread in threads: thread.start()
     for thread in threads: thread.join()
     assert not errors
+
+
+def test_control_run_does_not_stack_duplicate_suggestions():
+    from edflow.api.runs import ControlRun
+    run = ControlRun("boarding_crisis", seed=1, speed=60, use_llm=False)
+    seen = []
+    for _ in range(12):
+        tick = run.tick(30)
+        keys = [(s["move"]["kind"], tuple(s["move"]["patient_ids"]), json.dumps(s["move"]["params"], sort_keys=True))
+                for s in tick["pending"]]
+        assert len(keys) == len(set(keys))
+        seen.extend(tick["pending"])
+    assert seen, "expected at least one suggestion in 6 sim-hours of boarding_crisis"
+    assert all("because Opened" not in s["explanation"] for s in seen)
