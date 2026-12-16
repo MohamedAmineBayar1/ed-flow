@@ -53,7 +53,7 @@ def build_supervisor_graph(cfg: EDConfig):
         breach = ((d.get("2") is not None and d["2"] > TARGET_MIN[Level.L2]) or any(d.get(k) is not None and d[k] > TARGET_MIN[Level.L3A] for k in ("3A", "3B")))
         doctor_used, doctor_capacity = e.doctor_occupancy
         l1_needs_care = any(w.level is Level.L1 and w.unit in ("SAUV", "DOCTORS") for w in e.waiting)
-        has_doctor_slack = doctor_used == 0 and doctor_capacity > 0
+        has_doctor_slack = doctor_capacity - 1 >= 1 and doctor_used < doctor_capacity - 1
         if breach and not e.team_triage_on and e.flex_free.get("doctor", 0) > 0 and has_doctor_slack and not l1_needs_care:
             fired.append("d2d_breach"); proposals.append(Move("team_triage_on", reason="Recent L2/L3 door-to-doctor delay exceeded its FRENCH target.", triggers=("d2d_breach",)))
         elif e.team_triage_on and s.get("calm_since") is not None and e.now - s["calm_since"] >= p.team_triage_off_hold:

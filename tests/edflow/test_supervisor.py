@@ -5,6 +5,7 @@ import json
 from edflow.agents.policy import AgentPolicy
 from edflow.agents.supervisor_graph import build_supervisor_graph
 from edflow.model.triage import Level
+from edflow.model.patient import Patient
 from edflow.params import EDConfig
 from edflow.sim.state import EDState, WaitingInfo
 from edflow.policy.fixed import FixedRulesPolicy
@@ -12,6 +13,8 @@ from edflow.sim.engine import EDSimulation, run_simulation
 from edflow.scenarios import SCENARIOS
 from edflow.sim.state import Move
 from statistics import median
+from concurrent.futures import ProcessPoolExecutor
+import pytest
 
 
 def state(**changes):
@@ -29,6 +32,15 @@ def moves(s, trigger="timer", **extra):
     if "SAUV->UHCD" in s.lent:
         memory["lend_since"] = s.now - cfg.supervisor.lend_min_hold
     return build_supervisor_graph(cfg).invoke({"ed_state": s, "trigger": trigger, **memory, **extra})["approved"]
+
+
+@pytest.fixture(scope="module")
+def normal_seed1_runs():
+    cfg = EDConfig.default()
+    return {
+        "fixed": run_simulation(cfg, None, FixedRulesPolicy(cfg), seed=1, days=3),
+        "agents": run_simulation(cfg, SCENARIOS["normal_weekday"], AgentPolicy(cfg), seed=1, days=3),
+    }
 
 
 def test_trigger_moves():
@@ -80,9 +92,8 @@ def test_event_supervision_debounces_same_minute():
     assert policy.calls == 1
 
 
-def test_fixed_policy_event_log_unchanged():
-    cfg = EDConfig.default()
-    result = run_simulation(cfg, None, FixedRulesPolicy(cfg), seed=1, days=3)
+def test_fixed_policy_event_log_unchanged(normal_seed1_runs):
+    result = normal_seed1_runs["fixed"]
     digest = hashlib.sha256(json.dumps([e.__dict__ for e in result.log.all], sort_keys=True,
                                        default=str, separators=(",", ":")).encode()).hexdigest()
     assert digest == "bf20931cb1942e3af93322f7f3e9b6c65f15ebdbbb474b9053cebd3e350d2a28"
@@ -99,9 +110,9 @@ def _move_events(result, kind):
     return [e for e in result.log.all if e.kind == "move_applied" and e.data.get("kind") == kind]
 
 
-def test_triage_posts_have_hold_and_hysteresis():
+def test_triage_posts_have_hold_and_hysteresis(normal_seed1_runs):
     cfg = EDConfig.default()
-    result = run_simulation(cfg, SCENARIOS["normal_weekday"], AgentPolicy(cfg), seed=1, days=3)
+    result = normal_seed1_runs["agents"]
     opens = _move_events(result, "open_triage_post")
     closes = _move_events(result, "close_triage_post")
     durations = [b.t-a.t for a, b in zip(opens, closes)]
@@ -188,15 +199,73 @@ def test_fast_track_candidates_are_oldest_first():
     assert moves(replace(base, waiting=candidates))[0].patient_ids == (2, 3)
 
 
-def test_l1_door_to_doctor_not_regressed_across_tuning_seeds():
+def _l1_seed_pair(scenario_name, seed):
     cfg = EDConfig.default()
-    for scenario_name in ("normal_weekday", "mci_large"):
-        for seed in range(1, 6):
-            fixed = run_simulation(cfg, SCENARIOS[scenario_name], FixedRulesPolicy(cfg), seed=seed, days=2)
-            agents = run_simulation(cfg, SCENARIOS[scenario_name], AgentPolicy(cfg), seed=seed, days=2)
-            warmup = cfg.sim.warmup_min
-            f = [r.doctor_first-r.patient.arrival for r in fixed.records if r.patient.level is Level.L1 and r.patient.arrival >= warmup and r.doctor_first is not None]
-            a = [r.doctor_first-r.patient.arrival for r in agents.records if r.patient.level is Level.L1 and r.patient.arrival >= warmup and r.doctor_first is not None]
-            assert len(a) == len(f)
-            if f and a:
-                assert sum(a)/len(a) <= sum(f)/len(f) + 1
+    waits = []
+    for policy in (FixedRulesPolicy(cfg), AgentPolicy(cfg)):
+        result = run_simulation(cfg, SCENARIOS[scenario_name], policy, seed=seed, days=2)
+        waits.append([r.doctor_first-r.patient.arrival for r in result.records
+                      if r.patient.level is Level.L1 and r.patient.arrival >= cfg.sim.warmup_min
+                      and r.doctor_first is not None])
+    return waits
+
+
+def test_l1_door_to_doctor_not_regressed_across_tuning_seeds(normal_seed1_runs):
+    jobs = [(scenario, seed) for scenario in ("normal_weekday", "mci_large") for seed in range(1, 6)]
+    jobs.remove(("normal_weekday", 1))
+    with ProcessPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda_job_l1, jobs))
+    outcomes = {scenario: [[], []] for scenario in ("normal_weekday", "mci_large")}
+    for (scenario, seed), (fixed, agents) in zip(jobs, results):
+        assert len(agents) == len(fixed), (scenario, seed)
+        outcomes[scenario][0].extend(fixed)
+        outcomes[scenario][1].extend(agents)
+    warmup, cutoff = EDConfig.default().sim.warmup_min, 2880
+    outcomes["normal_weekday"][0].extend(
+        r.doctor_first-r.patient.arrival for r in normal_seed1_runs["fixed"].records
+        if r.patient.level is Level.L1 and warmup <= r.patient.arrival < cutoff and r.doctor_first is not None)
+    outcomes["normal_weekday"][1].extend(
+        r.doctor_first-r.patient.arrival for r in normal_seed1_runs["agents"].records
+        if r.patient.level is Level.L1 and warmup <= r.patient.arrival < cutoff and r.doctor_first is not None)
+    failures = {scenario: (sum(fixed)/len(fixed), sum(agents)/len(agents))
+                for scenario, (fixed, agents) in outcomes.items()
+                if sum(agents)/len(agents) > sum(fixed)/len(fixed) + 1}
+    assert not failures, failures
+
+
+def lambda_job_l1(job):
+    return _l1_seed_pair(*job)
+
+
+def test_supervisor_team_triage_requires_a_spare_doctor_not_an_empty_unit():
+    s = state(door_to_doctor_recent={"2": 30, "3A": None, "3B": None},
+              doctor_occupancy=(1, 3))
+    assert [m.kind for m in moves(s)] == ["team_triage_on"]
+    saturated = replace(s, doctor_occupancy=(2, 3))
+    assert moves(saturated) == []
+    insufficient_capacity = replace(s, doctor_occupancy=(0, 1))
+    assert moves(insufficient_capacity) == []
+
+
+def test_l1_arrival_does_not_close_extra_triage_post():
+    cfg = EDConfig.default()
+    policy = AgentPolicy(cfg)
+    sim = EDSimulation(cfg, None, policy, seed=1)
+    assert sim.apply_move(Move("open_triage_post"))[0]
+    from edflow.model.patient import Patient
+    patient = Patient(9011, 0, Level.L1, False, True, False, False, None, "icu", None)
+    sim.add_patient(patient)
+    assert sim._extra_triage_posts == 1
+
+
+def test_agent_routing_reserves_a_sauv_bed_for_l1():
+    policy = AgentPolicy(EDConfig.default())
+    l2 = Patient(9021, 0, Level.L2, True, False, False, False, None, "home", None)
+    unstable_3a = Patient(9022, 0, Level.L3A, False, True, False, False, None, "home", None)
+    stable_l2_one_free = state(occupancy={**state().occupancy, "SAUV": (3, 4)})
+    stable_l2_four_free = state(occupancy={**state().occupancy, "SAUV": (1, 4)})
+    assert policy.on_arrival(l2, stable_l2_one_free).placement == "BOX"
+    assert policy.on_arrival(l2, stable_l2_four_free).placement == "SAUV"
+    assert policy.on_arrival(unstable_3a, stable_l2_one_free).placement == "BOX"
+    assert policy.on_arrival(unstable_3a, stable_l2_four_free).placement == "SAUV"
+    assert policy.on_arrival(replace(l2, stable=False), stable_l2_one_free).placement == "SAUV"

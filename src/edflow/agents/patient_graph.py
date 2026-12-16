@@ -43,14 +43,18 @@ def build_patient_graph(cfg: EDConfig, routing: Callable | None = None, fixed_po
 
     def default_routing(state: PatientGraphState):
         p, s, level = state["patient"], state["ed_state"], state["level"]
-        sauv_free = _has_free(s, "SAUV")
+        sauv_used, sauv_capacity = s.occupancy.get("SAUV", (0, 0))
+        sauv_free = sauv_capacity - sauv_used
+        sauv_reserve = cfg.supervisor.sauv_l1_reserve
         if level is Level.L1 or (level is Level.L2 and not p.stable):
             unit, reason = "SAUV", f"level {level.value}" + (" unstable" if level is Level.L2 else "") + ": SAUV"
         elif level is Level.L2:
-            unit, reason = (("SAUV", "level 2: SAUV available") if sauv_free else
+            unit, reason = (("SAUV", f"level 2: SAUV available above L1 reserve {sauv_reserve}") if sauv_free > sauv_reserve else
                             ("BOX", "level 2 stable: box"))
-        elif level is Level.L3A and not p.stable and sauv_free:
-            unit, reason = "SAUV", "level 3A unstable: SAUV"
+        elif level is Level.L3A and not p.stable:
+            unit, reason = (("SAUV", f"level 3A unstable: SAUV available above L1 reserve {sauv_reserve}")
+                            if sauv_free > sauv_reserve else
+                            ("BOX", "level 3A unstable: SAUV beds reserved for L1"))
         elif level is Level.L5 or (level is Level.L4 and p.simple_case and not p.needs_stretcher):
             ft_waiting = sum(w.stage == "fast_track" for w in s.waiting)
             if (level is Level.L4 and ft_waiting >= cfg.supervisor.fast_track_waiting_threshold

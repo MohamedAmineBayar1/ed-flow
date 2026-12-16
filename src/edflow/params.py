@@ -127,6 +127,7 @@ class Supervisor:
     event_min_gap: int = 1  # [A] Minimum delay between event-triggered supervisor calls.
     triage_post_min_hold: int = 60  # [A] Minimum open duration before an extra triage post closes.
     lend_min_hold: int = 60  # [A] Minimum bed-lend duration before a bed may return.
+    sauv_l1_reserve: int = 2  # [A] SAUV beds held free for L1; tuned from 1 on seeds 1–5.
 
 
 @dataclass(frozen=True)
