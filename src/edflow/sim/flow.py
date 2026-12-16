@@ -9,6 +9,7 @@ The functions take the `EDSimulation` (`sim`) and use its helpers: `enter`,
 """
 
 import math
+import simpy
 
 from edflow.model.triage import Level
 
@@ -36,6 +37,15 @@ def _lwbs_deadline(sim, pid: int) -> float | None:
     return p.arrival + p.patience
 
 
+def draw_test_delays(sim, pid: int) -> tuple[float, float]:
+    """Pre-draw diagnostic durations from this patient's independent stream."""
+    p, d, rng = sim.records[pid].patient, sim.config.durations, sim.service_rng(pid)
+    lab = rng.expovariate(1 / d.lab_mean) if p.needs_lab else 0.0
+    imaging_mean = d.imaging_mean.get(p.imaging, 1.0)
+    imaging = rng.expovariate(1 / imaging_mean) if p.imaging else 0.0
+    return lab, imaging
+
+
 def acquire(sim, pid: int, pool, stage: str, priority=None, held: tuple = ()):
     """Wait for a place in `pool`. Returns True when granted.
 
@@ -43,6 +53,21 @@ def acquire(sim, pid: int, pool, stage: str, priority=None, held: tuple = ()):
     at their patience deadline: the request is withdrawn, every place in `held`
     ((unit, pool) pairs) is released, and False is returned.
     """
+    if pool.name == "SAUV" and sim.records[pid].patient.level is Level.L1 and pool.used >= pool.capacity:
+        if ("SAUV", "UHCD") in sim._lent:
+            sim._lent.remove(("SAUV", "UHCD"))
+            pool.capacity += 1
+            sim.beds["UHCD"].capacity -= 1
+            if sim.beds["UHCD"].used > sim.beds["UHCD"].capacity:
+                displaced = sim.beds["UHCD"].holders[-1]
+                process = sim._processes.get(displaced)
+                if process and process.is_alive:
+                    process.interrupt("uhcd_reclaim")
+                sim.beds["UHCD"].release(displaced)
+                sim.leave(displaced, "UHCD")
+                sim._uhcd_hallway.add(displaced)
+                sim._hallway_requests[displaced] = sim.beds["UHCD"].request(displaced, lambda _pid: float("inf"))
+            sim.emit("bed_reclaimed", pid, direction="SAUV->UHCD")
     req = pool.request(pid, priority or sim.priority_fn)
     if req.triggered:
         return True
@@ -69,25 +94,33 @@ def acquire(sim, pid: int, pool, stage: str, priority=None, held: tuple = ()):
 
 def patient_flow(sim, pid: int):
     p = sim.records[pid].patient
-    if p.level is Level.L1:
+    try:
+        if p.level is Level.L1:
         # Straight to SAUV; registration runs in parallel and never delays care.
-        sim.env.process(_parallel_registration(sim, pid))
-        sim.emit("placement", pid, placement="SAUV", score=0.0, reason="level 1: straight to SAUV")
-        placement = "SAUV"
-    else:
-        if not (yield from registration(sim, pid)):
-            return
-        if not (yield from triage(sim, pid)):
-            return
-        decision = sim.policy.on_arrival(p, sim.snapshot())
-        placement = decision.placement
-        sim.emit("placement", pid, placement=placement, score=decision.score, reason=decision.reason)
+            sim.env.process(_parallel_registration(sim, pid))
+            sim.emit("placement", pid, placement="SAUV", score=0.0, reason="level 1: straight to SAUV")
+            placement = "SAUV"
+        else:
+            if not (yield from registration(sim, pid)):
+                return
+            if not (yield from triage(sim, pid)):
+                return
+            decision = sim.policy.on_arrival(p, sim.snapshot())
+            placement = decision.placement
+            sim.emit("placement", pid, placement=placement, score=decision.score, reason=decision.reason)
 
-    care = {"SAUV": sauv, "BOX": box, "FAST_TRACK": fast_track}[placement]
-    unit = yield from care(sim, pid)
-    if unit is None:  # left without being seen
-        return
-    yield from disposition(sim, pid, unit)
+        care = {"SAUV": sauv, "BOX": box, "FAST_TRACK": fast_track}[placement]
+        unit = yield from care(sim, pid)
+        if unit is None:
+            return
+        yield from disposition(sim, pid, unit)
+    except simpy.Interrupt as exc:
+        if exc.cause == "to_fast_track":
+            unit = yield from fast_track(sim, pid)
+            if unit is not None:
+                yield from disposition(sim, pid, unit)
+            return
+        raise
 
 
 def _parallel_registration(sim, pid: int):
@@ -111,12 +144,19 @@ def registration(sim, pid: int):
 def triage(sim, pid: int):
     if not (yield from acquire(sim, pid, sim.triage_nurses, "triage", _fifo)):
         return False
+    if sim._team_triage_on and sim.records[pid].patient.level in (Level.L2, Level.L3A, Level.L3B):
+        sim._team_triage_patients.add(pid)
     sim.note_triage_start(pid)
     sim.enter(pid, "TRIAGE")
     yield sim.env.timeout(_triangular(sim.service_rng(pid), sim.config.durations.triage))
     sim.leave(pid, "TRIAGE")
     sim.triage_nurses.release(pid)
     sim.records[pid].triage_end = sim.env.now
+    if pid in sim._team_triage_patients:
+        sim.records[pid].doctor_first = sim.env.now
+        sim._doctor_delays.append((sim.env.now, sim.records[pid].patient.level, sim.env.now - sim.records[pid].patient.arrival))
+        sim._test_ready_at[pid] = sim.env.now + max(sim._test_delays[pid][0], sim._test_delays[pid][1] * sim.imaging_multiplier())
+        sim.emit("doctor_start", pid, unit="TRIAGE", kind="team_triage")
     return True
 
 
@@ -171,10 +211,8 @@ def tests(sim, pid: int):
     sim.enter(pid, "OBS")
     sim.emit("test_start", pid, lab=p.needs_lab, imaging=p.imaging)
     # Lab and imaging run in parallel; results are ready when the slower one is.
-    delay = sim.service_rng(pid).expovariate(1 / d.lab_mean) if p.needs_lab else 0.0
-    if p.imaging:
-        mean = d.imaging_mean[p.imaging] * sim.imaging_multiplier()
-        delay = max(delay, sim.service_rng(pid).expovariate(1 / mean))
+    lab_delay, imaging_delay = sim._test_delays[pid]
+    delay = max(0.0, sim._test_ready_at.get(pid, sim.env.now + max(lab_delay, imaging_delay * sim.imaging_multiplier())) - sim.env.now)
     yield sim.env.timeout(delay)
     sim.emit("test_end", pid)
     yield from acquire(sim, pid, sim.doctors, "doctor")
@@ -220,7 +258,20 @@ def disposition(sim, pid: int, unit: str):
             mu = math.log(mean) - sigma ** 2 / 2
         stay = min(sim.service_rng(pid).lognormvariate(mu, sigma),
                    sim.config.durations.uhcd_cap if target == "UHCD" else sim.config.durations.usr_cap)
-        yield sim.env.timeout(stay)
+        remaining_stay = stay
+        while remaining_stay > 0:
+            started = sim.env.now
+            try:
+                yield sim.env.timeout(remaining_stay)
+                remaining_stay = 0
+            except simpy.Interrupt as exc:
+                if exc.cause != "uhcd_reclaim":
+                    raise
+                remaining_stay = max(0.0, remaining_stay - (sim.env.now - started))
+                yield sim._hallway_requests[pid]
+                sim._hallway_requests.pop(pid, None)
+                sim._uhcd_hallway.discard(pid)
+                sim.enter(pid, "UHCD")
         sim.leave(pid, target)
         pool.release(pid)
         sim._depart(pid, outcome, target)

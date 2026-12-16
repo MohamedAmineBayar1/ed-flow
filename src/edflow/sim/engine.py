@@ -25,7 +25,7 @@ from edflow.sim.beds import BedPool
 from edflow.sim.events import Event, EventLog
 from edflow.sim import flow
 from edflow.sim.metrics import compute_metrics
-from edflow.sim.state import UNITS, EDState, WaitingInfo
+from edflow.sim.state import UNITS, EDState, WaitingInfo, Move
 
 
 @dataclass
@@ -113,6 +113,16 @@ class EDSimulation:
             "USR": BedPool(env, "USR", caps.usr),
         }
         self._next_id = 0
+        self._processes = {}
+        self._extra_triage_posts = 0
+        self._team_triage_on = False
+        self._lent: list[tuple[str, str]] = []
+        self._flex_used = {"nurse": 0, "doctor": 0}
+        self._uhcd_hallway: set[int] = set()
+        self._hallway_requests = {}
+        self._test_delays: dict[int, tuple[float, float]] = {}
+        self._team_triage_patients: set[int] = set()
+        self._test_ready_at: dict[int, float] = {}
         self._unit_count = {u: 0 for u in UNITS}
         self._stage: dict[int, str] = {}  # patient -> waiting stage
         self._arrivals: deque[float] = deque()
@@ -121,6 +131,7 @@ class EDSimulation:
         self._version = 0
         self._ward_rng = random.Random(f"{seed}:ward")
         self._ward_boarders: list[WardBoarder] = []
+        self._board_events = {}
         self._board_seq = 0
         self._free_ward_beds = 0
         self._occupancy_used_area = {u: 0.0 for u in UNITS}
@@ -214,6 +225,59 @@ class EDSimulation:
             self._snap, self._snap_key = self._build_snapshot(), key
         return self._snap
 
+    def apply_move(self, m: Move) -> tuple[bool, str]:
+        from edflow.agents.guardrails import check_move
+        ok, reason = check_move(m, self.snapshot(), self.records)
+        if ok and m.kind == "to_fast_track" and any(pid not in self.beds["BOX"].waiting for pid in m.patient_ids):
+            ok, reason = False, "patient no longer eligible"
+        if ok:
+            if m.kind == "open_triage_post":
+                self._flex_used["nurse"] += 1; self._extra_triage_posts += 1; self._apply_shift()
+            elif m.kind == "close_triage_post":
+                self._flex_used["nurse"] -= 1; self._extra_triage_posts -= 1; self._apply_shift()
+            elif m.kind == "team_triage_on":
+                self._flex_used["doctor"] += 1; self._team_triage_on = True; self._apply_shift()
+            elif m.kind == "team_triage_off":
+                self._flex_used["doctor"] -= 1; self._team_triage_on = False; self._apply_shift()
+            elif m.kind == "lend_bed":
+                src, dst = m.params["from"], m.params["to"]
+                self._lent.append((src, dst))
+                self._apply_shift()
+            elif m.kind == "return_bed":
+                direction = m.params.get("direction")
+                if m.params.get("from") and m.params.get("to"):
+                    direction = f"{m.params['from']}->{m.params['to']}"
+                index = next(i for i, pair in enumerate(self._lent) if not direction or f"{pair[0]}->{pair[1]}" == direction)
+                self._lent.pop(index)
+                self._apply_shift()
+            elif m.kind == "to_fast_track":
+                for pid in m.patient_ids:
+                    self.beds["BOX"].cancel(pid)
+                    self.set_stage(pid, None)
+                    proc = self._processes.get(pid)
+                    if proc and proc.is_alive:
+                        proc.interrupt("to_fast_track")
+            elif m.kind == "move_boarders":
+                selected = set(m.patient_ids)
+                updated = []
+                for boarder in self._ward_boarders:
+                    if boarder.patient_id not in selected:
+                        updated.append(boarder); continue
+                    pid, unit = boarder.patient_id, boarder.unit
+                    self.leave(pid, unit); self.beds[unit].release(pid)
+                    self.enter(pid, "WARD_OVERFLOW")
+                    self.records[pid].departed = self.env.now
+                    self.emit("departure", pid, outcome=boarder.outcome, from_unit=unit, to="WARD_OVERFLOW")
+                    updated.append(dataclasses.replace(boarder, unit="WARD_OVERFLOW"))
+                    board_event = self._board_events.pop(pid, None)
+                    if board_event is not None and not board_event.triggered:
+                        board_event.succeed()
+                self._ward_boarders = sorted(updated)
+            self.emit("move_applied", None, kind=m.kind, reason="", patient_ids=m.patient_ids)
+        else:
+            self.emit("move_rejected", None, kind=m.kind, reason=reason, patient_ids=m.patient_ids)
+        return ok, reason
+
     # --- helpers used by the flow phases -------------------------------------------------
 
     def service_rng(self, pid: int) -> random.Random:
@@ -265,6 +329,8 @@ class EDSimulation:
 
     def note_doctor_first(self, pid: int) -> None:
         r = self.records[pid]
+        if r.doctor_first is not None:
+            return
         r.doctor_first = self.env.now
         self._doctor_delays.append((self.env.now, r.patient.level, self.env.now - r.patient.arrival))
 
@@ -284,8 +350,12 @@ class EDSimulation:
                   else self._base_config) if self.scenario and self.scenario.override_window is not None else self.config
         caps, staff = active.capacities, active.staff
         day = is_day(self.env.now, self.config)
-        self.set_unit_capacity("TRIAGE", caps.triage_day if day else caps.triage_night)
-        self.doctors.capacity = staff.doctors_day if day else staff.doctors_night
+        self.set_unit_capacity("TRIAGE", max(0, caps.triage_day if day else caps.triage_night) + self._extra_triage_posts)
+        self.doctors.capacity = max(0, (staff.doctors_day if day else staff.doctors_night) - int(self._team_triage_on))
+        self.set_unit_capacity("BOX", max(0, caps.box - self._extra_triage_posts - int(self._team_triage_on)))
+        for unit in ("SAUV", "UHCD"):
+            delta = sum((1 if dst == unit else 0) - (1 if src == unit else 0) for src, dst in self._lent)
+            self.set_unit_capacity(unit, getattr(caps, unit.lower()) + delta)
 
     def _window_active(self, t: float) -> bool:
         window = self.scenario.override_window if self.scenario else None
@@ -315,11 +385,16 @@ class EDSimulation:
         self._board_seq += 1
         self._ward_boarders.sort()
         self.emit("board", pid, outcome=outcome, from_unit=unit)
-        yield self.env.event()
+        self._board_events[pid] = self.env.event()
+        yield self._board_events[pid]
 
     def _release_ward_bed(self) -> None:
         boarder = self._ward_boarders.pop(0)
         pid, unit = boarder.patient_id, boarder.unit
+        if unit == "WARD_OVERFLOW":
+            self.leave(pid, "WARD_OVERFLOW")
+            self.emit("overflow_exit", pid, to=boarder.outcome)
+            return
         self.leave(pid, unit)
         self.beds[unit].release(pid)
         self._depart(pid, boarder.outcome, unit)
@@ -383,7 +458,8 @@ class EDSimulation:
         self.records[p.id] = PatientRecord(p)
         self._arrivals.append(self.env.now)
         self.emit("arrival", p.id, level=p.level.value)
-        self.env.process(flow.patient_flow(self, p.id))
+        self._test_delays[p.id] = flow.draw_test_delays(self, p.id)
+        self._processes[p.id] = self.env.process(flow.patient_flow(self, p.id))
 
     # --- snapshot --------------------------------------------------------------------------
 
@@ -411,6 +487,10 @@ class EDSimulation:
             waited = now - p.arrival
             over = r.doctor_first is None and waited > TARGET_MIN[p.level]
             waiting.append(WaitingInfo(pid, p.level, stage, waited, p.stable, p.simple_case, over))
+        for pid in self._uhcd_hallway:
+            p = self.records[pid].patient
+            waiting.append(WaitingInfo(pid, p.level, "bed", now - p.arrival, p.stable, p.simple_case,
+                                        False))
 
         # Recent indicators include patients still waiting, so a stalled stage (e.g. no
         # triage nurse) shows up as a growing delay instead of an empty window.
@@ -430,14 +510,15 @@ class EDSimulation:
             hour=int(now // 60) % 24,
             occupancy=occupancy,
             waiting=tuple(sorted(waiting, key=lambda w: w.id)),
-            boarders=tuple(item.patient_id for item in sorted(self._ward_boarders)),
+            boarders=tuple(item.patient_id for item in sorted(self._ward_boarders) if item.unit != "WARD_OVERFLOW"),
             triage_delay_recent=fmean(triage) if triage else 0.0,
             arrivals_last_hour=len(self._arrivals),
             door_to_doctor_recent=d2d,
-            flex_free={"doctor": staff.flex_doctor, "nurse": staff.flex_nurse},
-            lent=(),
-            team_triage_on=False,
-            extra_triage_posts=0,
+            flex_free={"doctor": staff.flex_doctor - self._flex_used["doctor"], "nurse": staff.flex_nurse - self._flex_used["nurse"]},
+            lent=tuple(f"{src}->{dst}" for src, dst in self._lent),
+            team_triage_on=self._team_triage_on,
+            extra_triage_posts=self._extra_triage_posts,
+            hallway=tuple(sorted(self._uhcd_hallway)),
         )
 
 

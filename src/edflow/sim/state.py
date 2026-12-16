@@ -33,6 +33,7 @@ class EDState:
     lent: tuple[str, ...]
     team_triage_on: bool
     extra_triage_posts: int
+    hallway: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
