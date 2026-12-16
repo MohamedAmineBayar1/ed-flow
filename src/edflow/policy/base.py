@@ -1,0 +1,9 @@
+from typing import Protocol
+from edflow.model.patient import Patient
+from edflow.sim.state import EDState,PatientDecision,Move
+class Policy(Protocol):
+ name:str
+ supervise_interval:float|None
+ def on_arrival(self,p:Patient,s:EDState)->PatientDecision:...
+ def priority(self,p:Patient,waited:float,s:EDState)->float:...
+ def supervise(self,s:EDState,trigger:str)->list[Move]:...
