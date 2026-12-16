@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Card } from './components/Card.jsx'
 import { NavBar } from './components/NavBar.jsx'
+import Benchmark from './pages/Benchmark.jsx'
 
 const tabs = [
   { id: 'lab', label: 'Simulation Lab', task: 16 },
@@ -23,9 +24,7 @@ export default function App() {
       </header>
       <NavBar tabs={tabs} activeTab={activeTab} onTabChange={setActiveTab} />
       <section className="page-content" aria-live="polite">
-        <Card title={active.label}>
-          <p className="placeholder-copy">Coming in Task {active.task}</p>
-        </Card>
+        {activeTab === 'benchmark' ? <Benchmark /> : <Card title={active.label}><p className="placeholder-copy">Coming in Task {active.task}</p></Card>}
       </section>
     </main>
   )
