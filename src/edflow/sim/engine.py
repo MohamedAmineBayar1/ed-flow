@@ -125,6 +125,10 @@ class EDSimulation:
         self._test_ready_at: dict[int, float] = {}
         self._unit_count = {u: 0 for u in UNITS}
         self._stage: dict[int, str] = {}  # patient -> waiting stage
+        self._waiting_unit: dict[int, str] = {}
+        self.pending_suggestions = {}
+        self._suggestion_id = 0
+        self._last_event_supervision = float("-inf")
         self._arrivals: deque[float] = deque()
         self._triage_delays: deque[tuple[float, float]] = deque()  # (triage start, delay)
         self._doctor_delays: deque[tuple[float, Level, float]] = deque()  # (doctor_first, level, delay)
@@ -147,6 +151,9 @@ class EDSimulation:
             env.process(self._override_window_loop(*scenario.override_window))
         env.process(self._arrival_loop())
         env.process(self._ward_release_loop())
+        self._supervision_enabled = getattr(self.policy, "supervise_interval", None) is not None
+        if self._supervision_enabled:
+            env.process(self._supervisor_timer())
         for start, count, level in (scenario.bursts if scenario else ()):
             env.process(self._burst(start, count, level))
 
@@ -291,12 +298,16 @@ class EDSimulation:
     def emit(self, kind: str, pid: int | None, /, **data) -> None:
         self._version += 1
         self.log.emit(Event(self.env.now, kind, pid, data))
+        if self._supervision_enabled and kind in ("staff_change",):
+            self._queue_supervision(kind)
 
     def enter(self, pid: int, unit: str) -> None:
         self._accumulate_occupancy()
         self.records[pid].units.append((unit, self.env.now, None))
         self._unit_count[unit] += 1
         self.emit("unit_enter", pid, unit=unit)
+        if self._supervision_enabled and unit in ("BOX", "SAUV", "OBS", "FAST_TRACK", "UHCD") and self._unit_count[unit] >= self._unit_capacity(unit):
+            self._queue_supervision("unit_full")
 
     def leave(self, pid: int, unit: str) -> None:
         self._accumulate_occupancy()
@@ -311,12 +322,14 @@ class EDSimulation:
         self._unit_count[unit] -= 1
         self.emit("unit_exit", pid, unit=unit)
 
-    def set_stage(self, pid: int, stage: str | None) -> None:
+    def set_stage(self, pid: int, stage: str | None, unit: str | None = None) -> None:
         self._version += 1
         if stage is None:
             self._stage.pop(pid, None)
+            self._waiting_unit.pop(pid, None)
         else:
             self._stage[pid] = stage
+            self._waiting_unit[pid] = {"FAST_TRACK_STAFF": "FAST_TRACK"}.get(unit or stage, unit or stage)
 
     def priority_fn(self, pid: int) -> float:
         """Policy priority, evaluated when a place frees."""
@@ -327,6 +340,39 @@ class EDSimulation:
         r = self.records[pid]
         r.triage_start = self.env.now
         self._triage_delays.append((self.env.now, self.env.now - r.patient.arrival))
+
+    def _queue_supervision(self, trigger: str) -> None:
+        if self.env.now - self._last_event_supervision < self.config.supervisor.event_min_gap:
+            return
+        self._last_event_supervision = self.env.now
+        def later():
+            yield self.env.timeout(0)
+            self._supervise(trigger)
+        self.env.process(later())
+
+    def _supervisor_timer(self):
+        interval = self.policy.supervise_interval
+        while True:
+            yield self.env.timeout(interval)
+            self._supervise("timer")
+
+    def _supervise(self, trigger: str) -> None:
+        moves = self.policy.supervise(self.snapshot(), trigger)
+        fired = getattr(self.policy, "last_fired", None)
+        if fired is None:
+            fired = sorted({name for move in moves for name in move.triggers})
+        if fired:
+            self.emit("supervisor", None, trigger=trigger, fired=fired, moves=len(moves))
+        for move in moves:
+            if getattr(self.policy, "mode", "apply") == "suggest":
+                self._suggestion_id += 1
+                sid = self._suggestion_id
+                self.pending_suggestions[sid] = move
+                self.emit("suggestion", None, suggestion_id=sid, kind=move.kind, patient_ids=move.patient_ids,
+                          params=move.params, reason=move.reason, triggers=move.triggers,
+                          expires_at=self.env.now + self.config.supervisor.suggestion_expiry)
+            else:
+                self.apply_move(move)
 
     def note_doctor_first(self, pid: int) -> None:
         r = self.records[pid]
@@ -459,6 +505,23 @@ class EDSimulation:
         self.records[p.id] = PatientRecord(p)
         self._arrivals.append(self.env.now)
         self.emit("arrival", p.id, level=p.level.value)
+        if self._supervision_enabled:
+            window = self.config.supervisor.burst_window
+            recent = sum(t >= self.env.now - window for t in self._arrivals)
+            multiplier = self.scenario.arrival_multiplier if self.scenario else 1.0
+            if self.scenario:
+                multiplier *= self.scenario.hourly_multiplier.get(int(self.env.now // 60) % 24, 1.0)
+            expected = arrival_rate_per_hour(int(self.env.now // 60) % 24, self.config, multiplier) * window / 60
+            if recent > self.config.supervisor.burst_factor * expected:
+                self._queue_supervision("arrival_burst")
+            if p.level is not Level.L1:
+                delay = TARGET_MIN[p.level]
+                def target_check(pid=p.id, delay=delay):
+                    yield self.env.timeout(max(0, p.arrival + delay - self.env.now))
+                    rec = self.records.get(pid)
+                    if rec and rec.departed is None and rec.doctor_first is None:
+                        self._queue_supervision("over_target")
+                self.env.process(target_check())
         self._test_delays[p.id] = flow.draw_test_delays(self, p.id)
         self._processes[p.id] = self.env.process(flow.patient_flow(self, p.id))
 
@@ -487,11 +550,11 @@ class EDSimulation:
             p = r.patient
             waited = now - p.arrival
             over = r.doctor_first is None and waited > TARGET_MIN[p.level]
-            waiting.append(WaitingInfo(pid, p.level, stage, waited, p.stable, p.simple_case, over))
+            waiting.append(WaitingInfo(pid, p.level, stage, waited, p.stable, p.simple_case, over, self._waiting_unit.get(pid)))
         for pid in self._uhcd_hallway:
             p = self.records[pid].patient
             waiting.append(WaitingInfo(pid, p.level, "bed", now - p.arrival, p.stable, p.simple_case,
-                                        False))
+                                        False, "UHCD"))
 
         # Recent indicators include patients still waiting, so a stalled stage (e.g. no
         # triage nurse) shows up as a growing delay instead of an empty window.
@@ -520,6 +583,7 @@ class EDSimulation:
             team_triage_on=self._team_triage_on,
             extra_triage_posts=self._extra_triage_posts,
             hallway=tuple(sorted(self._uhcd_hallway)),
+            stable_boarders=tuple(item.patient_id for item in sorted(self._ward_boarders) if item.unit != "WARD_OVERFLOW" and self.records[item.patient_id].patient.stable),
         )
 
 

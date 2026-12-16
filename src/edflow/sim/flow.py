@@ -72,7 +72,7 @@ def acquire(sim, pid: int, pool, stage: str, priority=None, held: tuple = ()):
     req = pool.request(pid, priority or sim.priority_fn)
     if req.triggered:
         return True
-    sim.set_stage(pid, stage)
+    sim.set_stage(pid, stage, pool.name)
     deadline = _lwbs_deadline(sim, pid)
     if deadline is None:
         yield req

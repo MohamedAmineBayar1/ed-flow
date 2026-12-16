@@ -17,6 +17,7 @@ class WaitingInfo:
     stable: bool
     simple_case: bool
     over_target: bool  # not yet seen by a doctor and past the FRENCH target
+    unit: str | None = None
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,7 @@ class EDState:
     team_triage_on: bool
     extra_triage_posts: int
     hallway: tuple[int, ...] = ()
+    stable_boarders: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -119,6 +119,12 @@ class Supervisor:
     triage_rate_trigger: int = 8  # [S] SFMU IOA referential p.19 (§5.3).
     boarders_trigger: int = 3  # [S] Full-capacity protocols, weaker evidence (§5.3).
     suggestion_expiry: int = 10  # [A] Suggestion expiry (§7).
+    triage_calm_delay: int = 10  # [A] Delay below which an extra triage post may close.
+    team_triage_off_hold: int = 30  # [A] Hold under targets before team triage closes.
+    bed_share_min_free_sauv: int = 2  # [A] Minimum SAUV beds retained before sharing.
+    burst_factor: float = 2.0  # [A] Arrival burst multiplier over expected volume.
+    burst_window: int = 30  # [A] Arrival burst observation window in minutes.
+    event_min_gap: int = 1  # [A] Minimum delay between event-triggered supervisor calls.
 
 
 @dataclass(frozen=True)
