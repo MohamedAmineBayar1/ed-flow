@@ -1,6 +1,6 @@
 # ED Flow Redesign Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan takey-prefixby-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Rebuild the emergency-department project as an evidence-based SimPy model with a LangGraph multi-agent system (per-patient graph + supervisor), a 15-scenario reproducible benchmark, a streaming FastAPI backend, and a new React frontend (Simulation Lab, Control Room, Benchmark report).
 
@@ -82,7 +82,7 @@ frontend/src/...                     new app (Task 15–18)
 - Delete: `test_bai_connection.py`, `test_bai_policy.py`, `scripts/*bai*.py`, `results/bai_*`
 
 - [ ] **Step 1:** Edit `.env.example` to contain only `GEMINI_API_KEY=your_gemini_key_here`. Append to `.gitignore`: `__pycache__/`, `*.pdf`, `.pytest_cache/`, `frontend/dist/`. The internship report PDF belongs to someone else and must stay out of git.
-- [ ] **Step 2:** Run `git add -A && git status --short`. Confirm `.env` and `.venv-1/` are absent, and that no file contains `sk-` (`git grep -n "sk-"` prints nothing). Commit with the message `Import existing internship code as baseline`.
+- [ ] **Step 2:** Run `git add -A && git status --short`. Confirm `.env` and `.venv-1/` are absent, and that no file contains `key-prefix` (`git grep -n "key-prefix"` prints nothing). Commit with the message `Import existing internship code as baseline`.
 - [ ] **Step 3:** Delete the B.AI files listed above. Remove the `LLMTriagePolicy_BAI` class and the B.AI code paths in `src/agents/llm_triage_agent.py`, `src/agents/ai_routing_agents.py` and `src/dashboard/app.py`. The old code is deleted wholesale in Task 19; until then it only needs to import without B.AI.
 - [ ] **Step 4:** Create `pyproject.toml`:
   - project `edflow`, `requires-python = ">=3.13"`

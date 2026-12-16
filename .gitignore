@@ -5,3 +5,8 @@ __pycache__/
 .venv-1/
 .superpowers/
 node_modules/
+
+__pycache__/
+*.pdf
+.pytest_cache/
+frontend/dist/
