@@ -43,10 +43,10 @@ def compute_metrics(records: list[PatientRecord], occupancy: dict[str, float], w
              else (r.doctor_first - r.patient.arrival <= TARGET_MIN[r.patient.level]))
         for r in critical
     )
-    admitted_los = [r.departed - r.patient.arrival for r in completed if r.departed is not None and r.patient.outcome != "home"]
-    discharged_los = [r.departed - r.patient.arrival for r in completed if r.departed is not None and r.patient.outcome == "home"]
+    admitted_los = [r.departed - r.patient.arrival for r in completed if not r.lwbs and r.departed is not None and r.patient.outcome != "home"]
+    discharged_los = [r.departed - r.patient.arrival for r in completed if not r.lwbs and r.departed is not None and r.patient.outcome == "home"]
     boarding = [r.departed - r.admit_decision for r in completed
-                if r.departed is not None and r.admit_decision is not None and r.patient.outcome != "home"]
+                if not r.lwbs and r.departed is not None and r.admit_decision is not None and r.patient.outcome != "home"]
 
     return {
         "door_to_triage_mean": _mean(door_triage),
