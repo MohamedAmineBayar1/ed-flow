@@ -68,8 +68,8 @@ def run_pair(scenario_key: str, seed: int, cfg: EDConfig) -> dict:
     }
 
 
-def _worker(scenario_key: str, seed: int, policy_name: str, days: int) -> dict:
-    cfg = dataclasses.replace(EDConfig.default(), sim=dataclasses.replace(EDConfig.default().sim, days=days))
+def _worker(scenario_key: str, seed: int, policy_name: str, cfg: EDConfig) -> dict:
+    days = cfg.sim.days
     policy = FixedRulesPolicy(cfg) if policy_name == "fixed" else AgentPolicy(cfg)
     result = run_simulation(cfg, SCENARIOS[scenario_key], policy, seed, days=days)
     return {"scenario": scenario_key, "seed": seed, "policy": policy_name,
@@ -114,10 +114,10 @@ def run_benchmark(scenario_keys, seeds, cfg: EDConfig, out_dir: Path, workers: i
         raise ValueError(f"unknown scenarios: {', '.join(sorted(unknown))}")
     tasks = [(scenario, seed, policy) for scenario in scenarios for seed in seed_values for policy in ("fixed", "agents")]
     if workers == 1:
-        runs = [_worker(s, seed, policy, cfg.sim.days) for s, seed, policy in tasks]
+        runs = [_worker(s, seed, policy, cfg) for s, seed, policy in tasks]
     else:
         with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as pool:
-            futures = {pool.submit(_worker, s, seed, policy, cfg.sim.days): (s, seed, policy) for s, seed, policy in tasks}
+            futures = {pool.submit(_worker, s, seed, policy, cfg): (s, seed, policy) for s, seed, policy in tasks}
             runs = [f.result() for f in concurrent.futures.as_completed(futures)]
     runs.sort(key=lambda r: (r["scenario"], r["seed"], r["policy"]))
     by_key = {(r["scenario"], r["seed"], r["policy"]): r for r in runs}
@@ -191,13 +191,13 @@ def _main(argv=None) -> int:
     scenarios = list(SCENARIOS) if args.scenarios == "all" else args.scenarios.split(",")
     start = time.perf_counter()
     summary = run_benchmark(scenarios, seeds, cfg, args.out, args.workers)
-    print("scenario             door->triage fixed->agents (rel%, sig)    door->doctor fixed->agents (rel%, sig)    LWBS")
+    print("scenario             door->triage fixed->agents (rel%, sig)    door->doctor fixed->agents (rel%, sig)    LWBS fixed->agents")
     for key, data in summary["scenarios"].items():
         def fmt(name):
             x = data["metrics"][name]
             rel = x["rel_change"]["mean"]
             return f"{x['fixed']['mean']}->{x['agents']['mean']} ({rel * 100:.1f}%, {x['significant']})" if rel is not None and x['fixed']['mean'] is not None else "n/a"
-        print(f"{key:20} {fmt('door_to_triage_mean'):34} {fmt('door_to_doctor_mean'):37} {data['metrics']['lwbs_rate']['agents']['mean']}")
+        print(f"{key:20} {fmt('door_to_triage_mean'):34} {fmt('door_to_doctor_mean'):37} {data['metrics']['lwbs_rate']['fixed']['mean']}->{data['metrics']['lwbs_rate']['agents']['mean']}")
     print(f"Total wall time: {time.perf_counter() - start:.2f}s")
     return 0
 

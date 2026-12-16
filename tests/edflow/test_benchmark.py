@@ -44,3 +44,15 @@ def test_worker_count_is_deterministic(tmp_path):
     four_json = (tmp_path / "four" / "summary.json").read_text()
     stamp = r'"created_at": "[^"]+"'
     assert re.sub(stamp, '"created_at": "<timestamp>"', one_json) == re.sub(stamp, '"created_at": "<timestamp>"', four_json)
+
+
+def test_worker_uses_given_config():
+    import dataclasses
+    from edflow.benchmark import _worker
+    from edflow.params import EDConfig
+    base = EDConfig.default()
+    cfg = dataclasses.replace(base, sim=dataclasses.replace(base.sim, days=2),
+                              arrivals=dataclasses.replace(base.arrivals, per_day=50))
+    small = _worker("normal_weekday", 1, "fixed", cfg)
+    default = _worker("normal_weekday", 1, "fixed", dataclasses.replace(base, sim=cfg.sim))
+    assert small["n_patients"] < default["n_patients"]
