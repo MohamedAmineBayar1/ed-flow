@@ -89,3 +89,14 @@ def test_restricted_means_count_patients_still_waiting():
     assert m["within_target_critical"] == 0.5  # the unseen L2 is a miss
     assert m["lwbs_rate"] == 0.25
     assert m["boarding_mean"] is None  # the boarder has not left yet: censored, not invented
+
+
+def test_skipped_steps_are_not_counted_as_waits():
+    records = [
+        record(1, 0, Level.L1, doctor=0, departed=50),       # L1 straight to SAUV: no triage
+        record(2, 0, Level.L4, triage=10, doctor=30, departed=60),
+        record(3, 0, Level.L2, doctor=0),                    # still in the ED, seen, never triaged
+    ]
+    m = compute_metrics(records, {}, 0, horizon=100, observed_until=1000)
+    assert m["door_to_triage_mean"] == 10
+    assert m["door_to_doctor_mean"] == (0 + 30 + 0) / 3

@@ -26,11 +26,14 @@ def _mean(values: list[float]) -> float | None:
     return fmean(values) if values else None
 
 
-def _wait(r: PatientRecord, at: float | None, observed_until: float | None) -> float | None:
-    """Wait from arrival to `at`; if `at` has not happened, the wait so far (restricted) or None."""
+def _wait(r: PatientRecord, at: float | None, observed_until: float | None,
+          later: float | None = None) -> float | None:
+    """Wait from arrival to `at`. If `at` never happened, the wait so far (restricted mean) only
+    when the patient is still in the ED and has not reached a later step (`later`); otherwise the
+    step was skipped (e.g. L1 straight to SAUV skips triage) or abandoned (LWBS) and is not a wait."""
     if at is not None:
         return at - r.patient.arrival
-    if observed_until is not None and not r.lwbs:
+    if observed_until is not None and not r.lwbs and r.departed is None and later is None:
         return observed_until - r.patient.arrival
     return None
 
@@ -56,11 +59,12 @@ def compute_metrics(
     # those whose outcome is known.
     judged = cohort if observed_until is not None else completed
 
-    def waits(rows, attr):
-        values = (_wait(r, getattr(r, attr), observed_until) for r in rows)
+    def waits(rows, attr, later_attr=None):
+        values = (_wait(r, getattr(r, attr), observed_until, getattr(r, later_attr) if later_attr else None)
+                  for r in rows)
         return [v for v in values if v is not None]
 
-    door_triage = waits(judged, "triage_start")
+    door_triage = waits(judged, "triage_start", "doctor_first")
     door_doctor = waits([r for r in judged if not r.lwbs], "doctor_first")
 
     by_level: dict[str, float | None] = {}
