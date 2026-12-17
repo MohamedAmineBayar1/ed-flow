@@ -17,5 +17,10 @@ describe('Control Room formatting', () => {
     expect(columns[0].patients[0].id).toBe(1)
     expect(columns[1].used).toBe(1)
   })
-  it('makes known move names readable', () => expect(moveTitle('open_extra_triage_post')).toBe('Open extra triage post'))
+  it('makes known move names readable', () => {
+    expect(moveTitle('open_triage_post')).toBe('Open extra triage post')
+    expect(moveTitle('team_triage_off')).toBe('Stop team triage')
+    expect(moveTitle('move_boarders')).toBe('Move boarders to ward overflow')
+  })
+  it('falls back to title case for unknown kinds', () => expect(moveTitle('some_new_move')).toBe('Some New Move'))
 })

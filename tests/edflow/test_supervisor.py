@@ -96,7 +96,7 @@ def test_fixed_policy_event_log_unchanged(normal_seed1_runs):
     result = normal_seed1_runs["fixed"]
     digest = hashlib.sha256(json.dumps([e.__dict__ for e in result.log.all], sort_keys=True,
                                        default=str, separators=(",", ":")).encode()).hexdigest()
-    assert digest == "bf20931cb1942e3af93322f7f3e9b6c65f15ebdbbb474b9053cebd3e350d2a28"
+    assert digest == "a99410cf706ef1bdfe350256999bb86ace0d61f19fae3052e5d6245af984812a"
 
 
 @pytest.mark.slow

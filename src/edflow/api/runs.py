@@ -64,6 +64,20 @@ class _BaseRun:
         self.speed = self._validate_speed(speed)
         self.paused = False
         self.lock = threading.Lock()
+        self._last_advance = time.monotonic()
+
+    MAX_STEP_SECONDS = 2.0  # cap one advance so a stalled client cannot make the sim jump
+
+    def due_minutes(self) -> float:
+        """Sim minutes owed since the last call: speed (sim-min per second) x wall time elapsed.
+
+        Every stream client calls this before ticking, so the run advances at its speed however
+        many clients are connected: each client gets only the time since the previous call."""
+        with self.lock:
+            now = time.monotonic()
+            elapsed = min(max(0.0, now - self._last_advance), self.MAX_STEP_SECONDS)
+            self._last_advance = now
+            return 0.0 if self.paused else self.speed * elapsed
 
     @staticmethod
     def _validate_speed(value):
@@ -83,6 +97,7 @@ class _BaseRun:
     def resume(self):
         with self.lock:
             self.paused = False
+            self._last_advance = time.monotonic()  # time spent paused is not owed
 
 
 class LabRun(_BaseRun):
@@ -120,6 +135,7 @@ class Suggestion:
     move: Move
     explanation: str
     status: Literal["pending", "accepted", "rejected", "expired"] = "pending"
+    rejected_reason: str = ""  # guardrail reason when an accepted move could not be applied
 
 
 class ControlRun(_BaseRun):
@@ -135,7 +151,6 @@ class ControlRun(_BaseRun):
         self.sim = EDSimulation(self.config, SCENARIOS[scenario_key], self.policy, seed)
         self.suggestions: dict[str, Suggestion] = {}
         self._known_ids = set()
-        self._buffer_events = []
 
     @property
     def t(self):
@@ -149,18 +164,19 @@ class ControlRun(_BaseRun):
         key = self._move_key(move)
         return any(s.status == "pending" and self._move_key(s.move) == key for s in self.suggestions.values())
 
-    def _expire(self, events):
+    def _expire(self):
+        """Mark overdue suggestions expired. Their events go through the sim log only, so the
+        next `sim.step` delivers each one exactly once."""
         for suggestion in self.suggestions.values():
             if suggestion.status == "pending" and self.t - suggestion.created_t > self.config.supervisor.suggestion_expiry:
                 suggestion.status = "expired"
                 self.sim.pending_suggestions.pop(int(suggestion.sid), None)
                 self.sim.emit("suggestion_expired", None, suggestion_id=int(suggestion.sid))
-                events.append(self.sim.log.all[-1])
 
     def tick(self, sim_minutes):
         with self.lock:
-            events = list(self._buffer_events)
-            self._buffer_events.clear()
+            # Events emitted between ticks (decisions, expiries) are collected by sim.step below.
+            events = []
             finished_at = self.config.sim.days * 1440
             if not self.paused and self.t < finished_at:
                 new = self.sim.step(min(finished_at, self.t + max(0.0, float(sim_minutes))))
@@ -182,7 +198,8 @@ class ControlRun(_BaseRun):
                         continue
                     # The policy's explain node has already turned move.reason into the explanation.
                     self.suggestions[sid] = Suggestion(sid, event.t, move, move.reason)
-                self._expire(events)
+            self._expire()
+            events.extend(self.sim.step(self.t))  # no time passes; returns events not yet sent
             pending = [to_jsonable(s) for s in self.suggestions.values() if s.status == "pending"]
             recent = [to_jsonable(s) for s in self.suggestions.values() if s.status != "pending"][-20:]
             side = _side_payload(self.sim, events, self.paused)
@@ -199,10 +216,8 @@ class ControlRun(_BaseRun):
                 return False, "suggestion already decided"
             if suggestion.status == "expired":
                 return False, "suggestion expired"
-            events = []
-            self._expire(events)
+            self._expire()
             if suggestion.status == "expired":
-                self._buffer_events.extend(events)
                 return False, "suggestion expired"
             if not accept:
                 suggestion.status = "rejected"
@@ -213,7 +228,7 @@ class ControlRun(_BaseRun):
             self.sim.pending_suggestions.pop(int(sid), None)
             suggestion.status = "accepted" if ok else "rejected"
             if not ok:
-                suggestion.explanation = suggestion.explanation or reason
+                suggestion.rejected_reason = reason
                 return False, reason
             return True, ""
 

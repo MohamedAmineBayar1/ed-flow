@@ -2,6 +2,7 @@
 
 import random
 
+from edflow.model.patient import fast_track_eligible
 from edflow.model.patient import Patient
 from edflow.model.triage import Level, RANK
 from edflow.params import EDConfig
@@ -27,7 +28,7 @@ class FixedRulesPolicy:
             if self.rng.random() < self.config.probabilities.p_sauv_l2:
                 return PatientDecision("SAUV", 0.0, "level 2: SAUV share")
             return PatientDecision("BOX", 0.0, "level 2 stable: box")
-        if p.level is Level.L5 or (p.level is Level.L4 and p.simple_case and not p.needs_stretcher):
+        if fast_track_eligible(p.level, p.simple_case, p.needs_stretcher):
             return PatientDecision("FAST_TRACK", 0.0, "level 5 or simple level 4: fast track")
         return PatientDecision("BOX", 0.0, f"level {p.level.value}: box")
 

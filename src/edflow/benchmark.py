@@ -30,7 +30,7 @@ _T = (0, 12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262,
       2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045,
       2.042, 2.040, 2.037, 2.035, 2.032, 2.030, 2.028, 2.026, 2.024, 2.023, 2.021)
 _BASE_METRICS = ("door_to_triage_mean", "door_to_doctor_mean", "within_target_critical",
-                 "los_admitted_mean", "los_discharged_mean", "boarding_mean", "lwbs_rate")
+                 "los_admitted_mean", "los_discharged_mean", "boarding_mean", "lwbs_rate", "n_censored", "n_unseen")
 _UNITS = ("SAUV", "BOX", "FAST_TRACK", "OBS", "UHCD", "USR", "REG", "TRIAGE", "DOCTORS")
 
 
@@ -130,8 +130,9 @@ def run_benchmark(scenario_keys, seeds, cfg: EDConfig, out_dir: Path, workers: i
             paired = [(by_key[(key, seed, "fixed")]["metrics"].get(name), by_key[(key, seed, "agents")]["metrics"].get(name)) for seed in seed_values]
             diffs = [a - f for f, a in paired if f is not None and a is not None]
             rels = [(a - f) / f for f, a in paired if f not in (None, 0) and a is not None]
-            fixed_values = [f for f, _ in paired]
-            agent_values = [a for _, a in paired]
+            # Summaries use only seeds present in the paired diff so means and diff agree in sign.
+            fixed_values = [f for f, a in paired if f is not None and a is not None]
+            agent_values = [a for f, a in paired if f is not None and a is not None]
             fixed_summary, agent_summary = _summary(fixed_values), _summary(agent_values)
             diff_summary, rel_summary = _summary(diffs), _summary(rels)
             ci = diff_summary["ci"]

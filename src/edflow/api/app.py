@@ -48,6 +48,9 @@ class BatchBody(BaseModel):
     seeds: int = Field(ge=1, le=20)
 
 
+MAX_FINISHED_JOBS = 20
+
+
 def create_app(manager: RunManager | None = None, benchmark_dir: Path = Path("results/benchmark"), tick_interval: float = 0.25) -> FastAPI:
     manager = manager or RunManager()
     benchmark_dir = Path(benchmark_dir)
@@ -144,8 +147,7 @@ def create_app(manager: RunManager | None = None, benchmark_dir: Path = Path("re
             return
         try:
             while True:
-                speed_now = run.speed
-                message = await anyio.to_thread.run_sync(run.tick, speed_now * tick_interval)
+                message = await anyio.to_thread.run_sync(run.tick, run.due_minutes())
                 manager.touch(run_id)
                 await websocket.send_json({"type": "tick", **message})
                 if message.get("finished"):
@@ -167,6 +169,10 @@ def create_app(manager: RunManager | None = None, benchmark_dir: Path = Path("re
         job = {"status": "running"}
         async with jobs_lock:
             jobs[job_id] = job
+            # Keep memory bounded: drop the oldest finished jobs beyond the most recent 20.
+            finished = [key for key, value in jobs.items() if value["status"] != "running"]
+            for key in finished[:max(0, len(finished) - MAX_FINISHED_JOBS)]:
+                del jobs[key]
 
         def work():
             try:

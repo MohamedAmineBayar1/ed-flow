@@ -91,3 +91,17 @@ def test_batch_finishes(tmp_path):
             time.sleep(0.05)
         assert response.json()["status"] == "done"
         assert response.json()["result"]
+
+
+def test_finished_batch_jobs_are_pruned(tmp_path):
+    from edflow.api.app import MAX_FINISHED_JOBS
+    base = EDConfig.default()
+    cfg = replace(base, sim=replace(base.sim, days=1), arrivals=replace(base.arrivals, per_day=10))
+    with client(tmp_path, config=cfg) as c:
+        jobs = c.app.state.batch_jobs
+        for i in range(MAX_FINISHED_JOBS + 5):
+            jobs[f"old{i}"] = {"status": "done", "result": {}}
+        job_id = c.post("/api/batch", json={"scenario": "normal_weekday", "seeds": 1}).json()["job_id"]
+        # Pruning happens when the new job is registered; the new job itself may finish at any time.
+        assert len([key for key in jobs if key.startswith("old")]) == MAX_FINISHED_JOBS
+        assert "old0" not in jobs and f"old{MAX_FINISHED_JOBS + 4}" in jobs and job_id in jobs

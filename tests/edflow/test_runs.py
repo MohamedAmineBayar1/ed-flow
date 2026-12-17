@@ -184,3 +184,57 @@ def test_control_run_does_not_stack_duplicate_suggestions():
         seen.extend(tick["pending"])
     assert seen, "expected at least one suggestion in 6 sim-hours of boarding_crisis"
     assert all("because Opened" not in s["explanation"] for s in seen)
+
+
+def _inject_suggestion(run, sid, move):
+    run.sim.pending_suggestions[sid] = move
+    run.sim.log.emit(Event(run.sim.now, "suggestion", None, {"suggestion_id": sid, "kind": move.kind,
+        "patient_ids": list(move.patient_ids), "params": {}, "reason": move.reason, "triggers": [],
+        "expires_at": 10}))
+
+
+def test_each_suggestion_event_is_delivered_once(monkeypatch):
+    monkeypatch.setenv("EDFLOW_USE_LLM", "0")
+    run = ControlRun(seed=1)
+    _inject_suggestion(run, 995, Move("open_triage_post", reason="test"))
+    _inject_suggestion(run, 996, Move("close_triage_post", reason="test"))
+    delivered = run.tick(1)["events"]
+    assert run.decide("996", False) == (True, "")
+    for _ in range(4):
+        delivered += run.tick(5)["events"]
+    assert run.suggestions["995"].status == "expired"
+    expired = [e for e in delivered if e["kind"] == "suggestion_expired" and e["data"]["suggestion_id"] == 995]
+    rejected = [e for e in delivered if e["kind"] == "suggestion_rejected" and e["data"]["suggestion_id"] == 996]
+    assert len(expired) == 1 and len(rejected) == 1
+
+
+def test_rejected_on_apply_keeps_the_guardrail_reason(monkeypatch):
+    monkeypatch.setenv("EDFLOW_USE_LLM", "0")
+    run = ControlRun(seed=1)
+    _inject_suggestion(run, 997, Move("to_fast_track", patient_ids=(999999,), reason="Queue is long."))
+    run.tick(1)
+    assert run.decide("997", True) == (False, "patient no longer eligible")
+    card = next(s for s in run.tick(1)["recent_suggestions"] if s["sid"] == "997")
+    assert card["status"] == "rejected"
+    assert card["rejected_reason"] == "patient no longer eligible"
+    assert card["explanation"] == "Queue is long."
+
+
+def test_due_minutes_shares_wall_time_between_clients(monkeypatch):
+    import edflow.api.runs as runs_module
+    clock = [100.0]
+    monkeypatch.setattr(runs_module.time, "monotonic", lambda: clock[0])
+    run = ControlRun(seed=1, speed=60, use_llm=False)
+    clock[0] += 1.0
+    first = run.due_minutes()   # client A
+    second = run.due_minutes()  # client B, same instant: nothing more is owed
+    assert first == 60.0 and second == 0.0
+    clock[0] += 10.0
+    assert run.due_minutes() == 60.0 * run.MAX_STEP_SECONDS  # capped
+    run.pause()
+    clock[0] += 1.0
+    assert run.due_minutes() == 0.0
+    clock[0] += 50.0
+    run.resume()
+    clock[0] += 0.5
+    assert run.due_minutes() == 30.0  # time spent paused is not owed

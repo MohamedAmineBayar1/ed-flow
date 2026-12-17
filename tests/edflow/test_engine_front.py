@@ -283,6 +283,23 @@ def test_doctor_first_recorded_at_consultation_start():
 
 
 def test_run_simulation_days():
-    result = run_simulation(EDConfig.default(), None, FixedRulesPolicy(), seed=1, days=1)
-    assert result.sim.now == 1440 and result.records
-    assert result.metrics and result.log.all
+    cfg = EDConfig.default()
+    result = run_simulation(cfg, None, FixedRulesPolicy(), seed=1, days=1)
+    arrival_end = cfg.sim.warmup_min + 1440  # `days` counts measured days after the warm-up
+    assert result.records and result.metrics and result.log.all
+    assert max(r.patient.arrival for r in result.records) < arrival_end  # drain admits no one
+    assert arrival_end <= result.sim.now <= arrival_end + cfg.sim.drain_max_min
+    cohort = [r for r in result.records if cfg.sim.warmup_min <= r.patient.arrival < arrival_end]
+    assert result.metrics["n_patients"] == len(cohort)
+    assert result.metrics["n_censored"] == 0  # normal load: the whole cohort finishes in the drain
+
+
+def test_drain_disabled_reports_censored_patients():
+    from dataclasses import replace
+    from edflow.scenarios import SCENARIOS
+    cfg = EDConfig.default()
+    cfg = replace(cfg, sim=replace(cfg.sim, drain_max_min=0))
+    result = run_simulation(cfg, SCENARIOS["boarding_crisis"], FixedRulesPolicy(), seed=1, days=1)
+    assert result.sim.now == cfg.sim.warmup_min + 1440
+    assert result.metrics["n_censored"] > 0
+    assert result.metrics["door_to_doctor_mean"] is not None

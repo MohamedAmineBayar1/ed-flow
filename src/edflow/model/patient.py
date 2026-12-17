@@ -70,3 +70,10 @@ class PatientGenerator:
 
         return Patient(patient_id, arrival, level, stable, needs_stretcher, simple_case,
                        needs_lab, imaging, outcome, patience)  # type: ignore[arg-type]
+
+
+def fast_track_eligible(level, simple_case: bool, needs_stretcher: bool) -> bool:
+    """Fast-track rule shared by the baseline, agent routing, guardrails and supervisor:
+    level 5, or level 4 with a simple case that needs no stretcher."""
+    from edflow.model.triage import Level
+    return level is Level.L5 or (level is Level.L4 and simple_case and not needs_stretcher)

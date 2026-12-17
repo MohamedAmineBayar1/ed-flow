@@ -70,3 +70,22 @@ def test_event_log_since_and_all():
     log.emit(second)
     assert log.all == [first, second]
     assert log.since(1) == [second]
+
+
+def test_restricted_means_count_patients_still_waiting():
+    records = [
+        record(1, 0, Level.L2, triage=5, doctor=10, departed=60),           # seen, gone
+        record(2, 0, Level.L2, triage=5),                                   # triaged, never seen
+        record(3, 0, Level.L4, triage=20, doctor=50, admit=60, outcome="ward"),  # boarding at end
+        record(4, 0, Level.L5, triage=5, lwbs=True),                        # left without being seen
+        record(5, 200, Level.L4),                                           # outside the cohort
+    ]
+    live = compute_metrics(records, {}, 0, horizon=100)
+    assert live["door_to_doctor_mean"] == 10  # only patients with a known outcome
+    m = compute_metrics(records, {}, 0, horizon=100, observed_until=100)
+    assert m["n_patients"] == 4 and m["n_censored"] == 2 and m["n_unseen"] == 1
+    assert m["door_to_doctor_mean"] == (10 + 100 + 50) / 3  # unseen patient counts 100 min so far
+    assert m["door_to_triage_mean"] == (5 + 5 + 20 + 5) / 4
+    assert m["within_target_critical"] == 0.5  # the unseen L2 is a miss
+    assert m["lwbs_rate"] == 0.25
+    assert m["boarding_mean"] is None  # the boarder has not left yet: censored, not invented

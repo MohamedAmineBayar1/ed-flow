@@ -58,3 +58,23 @@ def test_move_guardrails():
     assert check_move(Move("to_fast_track", (1,)), state((waiting,)), recs) == (True, "")
     assert check_move(Move("lend_bed", params={"from": "SAUV", "to": "UHCD"}),
                       state(occupancy={"SAUV": (0, 1)}), recs) == (True, "")
+
+
+def test_stretcher_patients_never_allowed_in_fast_track():
+    stretcher = Patient(1, 0, Level.L4, True, True, True, False, None, "home", None)
+    assert check_decision(stretcher, PatientDecision("FAST_TRACK", 0, ""), state()) == (False, "fast track only for L4-L5")
+    from edflow.sim.state import WaitingInfo
+    waiting = WaitingInfo(1, Level.L4, "bed", 30, True, True, False, "BOX", True)
+    recs = {1: PatientRecord(stretcher)}
+    assert check_move(Move("to_fast_track", (1,)), state((waiting,)), recs) == (False, "fast track only for L4-L5")
+
+
+def test_agent_run_never_puts_stretcher_patients_in_fast_track():
+    from edflow.agents.policy import AgentPolicy
+    from edflow.scenarios import SCENARIOS
+    from edflow.sim.engine import run_simulation
+    cfg = EDConfig.default()
+    result = run_simulation(cfg, SCENARIOS["normal_weekday"], AgentPolicy(cfg), seed=102, days=1)
+    in_fast_track = [r for r in result.records if any(unit == "FAST_TRACK" for unit, _, _ in r.units)]
+    assert in_fast_track
+    assert not [r.patient.id for r in in_fast_track if r.patient.needs_stretcher]

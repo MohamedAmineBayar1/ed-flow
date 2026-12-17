@@ -19,7 +19,6 @@ from edflow.model.patient import Patient, PatientGenerator, PatientRecord
 from edflow.model.triage import Level, TARGET_MIN
 from edflow.params import EDConfig, Mix
 from edflow.policy.base import Policy
-from edflow.policy.fixed import FixedRulesPolicy
 from edflow.scenarios import Scenario
 from edflow.sim.beds import BedPool
 from edflow.sim.events import Event, EventLog
@@ -92,7 +91,10 @@ class EDSimulation:
         # depend on the order in which the policy makes events happen.
         self._service_rngs: dict[int, random.Random] = {}
         self.routing_rng = random.Random(f"{seed}:routing")
-        self.policy = policy if policy is not None else FixedRulesPolicy(self.config)
+        if policy is None:
+            from edflow.policy.fixed import FixedRulesPolicy  # lazy: policy.fixed imports sim.state
+            policy = FixedRulesPolicy(self.config)
+        self.policy = policy
         if hasattr(self.policy, "rng"):
             self.policy.rng = self.routing_rng
         self._generator = PatientGenerator(self.config, self.arrival_rng)
@@ -143,6 +145,7 @@ class EDSimulation:
         self._occupancy_last_t = 0.0
         self._snap_key: tuple | None = None
         self._snap: EDState | None = None
+        self._arrivals_stop_at: float | None = None
 
         self._apply_shift()
 
@@ -478,11 +481,17 @@ class EDSimulation:
         sc = self.scenario
         mix = sc.mix if sc else None
         while True:
+            if self._arrivals_stop_at is not None and self.env.now >= self._arrivals_stop_at:
+                return
             hour_index = int(self.env.now // 60)
             hour = hour_index % 24
             mult = (sc.arrival_multiplier * sc.hourly_multiplier.get(hour, 1.0)) if sc else 1.0
             rate = arrival_rate_per_hour(hour, self.config, mult) / 60
             to_boundary = (hour_index + 1) * 60 - self.env.now
+            if self._arrivals_stop_at is not None:
+                to_boundary = min(to_boundary, self._arrivals_stop_at - self.env.now)
+                if to_boundary <= 0:
+                    return
             if rate <= 0:
                 yield self.env.timeout(to_boundary)
                 continue
@@ -491,6 +500,8 @@ class EDSimulation:
                 yield self.env.timeout(to_boundary)
                 continue
             yield self.env.timeout(gap)
+            if self._arrivals_stop_at is not None and self.env.now >= self._arrivals_stop_at:
+                return
             self._admit(self._generator.make(self._new_id(), self.env.now, mix))
 
     def _burst(self, start: float, count: int, level: Level):
@@ -500,6 +511,8 @@ class EDSimulation:
             t = start + self.config.timing.burst_spread_min * i / count
             if t > self.env.now:
                 yield self.env.timeout(t - self.env.now)
+            if self._arrivals_stop_at is not None and self.env.now >= self._arrivals_stop_at:
+                return
             self._admit(self._burst_generator.make(self._new_id(), self.env.now, mix))
 
     def _new_id(self) -> int:
@@ -508,6 +521,9 @@ class EDSimulation:
 
     def _admit(self, p: Patient) -> None:
         self.records[p.id] = PatientRecord(p)
+        # In apply mode team triage stops automatically when an L1 arrives, freeing its doctor.
+        # In suggest mode (Control Room) nothing changes without the operator: team triage stays on
+        # until they stop it or accept the supervisor's team_triage_off suggestion.
         if self._supervision_enabled and p.level is Level.L1 and getattr(self.policy, "mode", "apply") == "apply":
             if self._team_triage_on:
                 self.apply_move(Move("team_triage_off", reason="L1 needs a doctor", triggers=("l1_priority",)))
@@ -516,10 +532,8 @@ class EDSimulation:
         if self._supervision_enabled:
             window = self.config.supervisor.burst_window
             recent = sum(t >= self.env.now - window for t in self._arrivals)
-            multiplier = self.scenario.arrival_multiplier if self.scenario else 1.0
-            if self.scenario:
-                multiplier *= self.scenario.hourly_multiplier.get(int(self.env.now // 60) % 24, 1.0)
-            expected = arrival_rate_per_hour(int(self.env.now // 60) % 24, self.config, multiplier) * window / 60
+            # Supervisor must not read scenario parameters; compare against base arrival profile.
+            expected = arrival_rate_per_hour(int(self.env.now // 60) % 24, self.config, 1.0) * window / 60
             if recent > self.config.supervisor.burst_factor * expected:
                 self._queue_supervision("arrival_burst")
             if p.level is not Level.L1:
@@ -558,11 +572,12 @@ class EDSimulation:
             p = r.patient
             waited = now - p.arrival
             over = r.doctor_first is None and waited > TARGET_MIN[p.level]
-            waiting.append(WaitingInfo(pid, p.level, stage, waited, p.stable, p.simple_case, over, self._waiting_unit.get(pid)))
+            waiting.append(WaitingInfo(pid, p.level, stage, waited, p.stable, p.simple_case, over,
+                                       self._waiting_unit.get(pid), p.needs_stretcher))
         for pid in self._uhcd_hallway:
             p = self.records[pid].patient
             waiting.append(WaitingInfo(pid, p.level, "bed", now - p.arrival, p.stable, p.simple_case,
-                                        False, "UHCD"))
+                                        False, "UHCD", p.needs_stretcher))
 
         # Recent indicators include patients still waiting, so a stalled stage (e.g. no
         # triage nurse) shows up as a growing delay instead of an empty window.
@@ -599,11 +614,31 @@ class EDSimulation:
 def run_simulation(config: EDConfig, scenario: Scenario | None = None, policy: Policy | None = None,
                    seed: int = 1, days: int | None = None) -> SimResult:
     sim = EDSimulation(config, scenario, policy, seed)
-    sim.step((days if days is not None else config.sim.days) * 1440)
+    warmup = config.sim.warmup_min
+    measured_days = days if days is not None else config.sim.days
+    # `days` is the number of measured days after warm-up.
+    arrival_end = warmup + measured_days * 1440
+    sim._arrivals_stop_at = arrival_end
+    sim.step(arrival_end)
+
+    # Time-weighted occupancy covers the measured window [warmup, arrival_end) only: freeze it here.
     sim._accumulate_occupancy()
     occupancy = {}
     for unit in UNITS:
         capacity_area = sim._occupancy_capacity_area[unit]
         occupancy[unit] = (sim._occupancy_used_area[unit] / capacity_area if capacity_area else None)
-    return SimResult(list(sim.records.values()), compute_metrics(list(sim.records.values()), occupancy,
-                     config.sim.warmup_min), sim.log, sim)
+
+    # Drain: no new arrivals, but service, ward releases, supervision and LWBS keep running until
+    # every patient who arrived in the measured window has finished, or drain_max_min has passed.
+    # Without it, patients still in the ED at the horizon would silently drop out of the metrics.
+    drain_deadline = arrival_end + config.sim.drain_max_min
+    pending = [r for r in sim.records.values()
+               if warmup <= r.patient.arrival < arrival_end and r.departed is None and not r.lwbs]
+    while pending and sim.env.now < drain_deadline:
+        sim.step(min(sim.env.now + 60, drain_deadline))
+        pending = [r for r in pending if r.departed is None and not r.lwbs]
+
+    return SimResult(list(sim.records.values()),
+                     compute_metrics(list(sim.records.values()), occupancy, warmup, arrival_end,
+                                     observed_until=sim.now),
+                     sim.log, sim)

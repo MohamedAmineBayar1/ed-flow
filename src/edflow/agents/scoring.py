@@ -1,6 +1,7 @@
 """Priority score used by agent queues."""
 
 from edflow.model.triage import Level, TARGET_MIN
+from edflow.model.patient import fast_track_eligible  # noqa: F401  (re-exported)
 from edflow.params import Scoring
 
 

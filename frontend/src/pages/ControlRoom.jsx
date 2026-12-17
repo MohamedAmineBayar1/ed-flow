@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { createControl, getScenarios, openStream, pause, resume, setSpeed } from '../api.js'
 import { runReducer, initialRunState } from '../state/runReducer.js'
-import { columnItems, formatClock } from '../controlFormat.js'
+import { columnItems, formatClock, moveTitle } from '../controlFormat.js'
 import { UnitColumn } from '../components/UnitColumn.jsx'
 import { SuggestionCard } from '../components/SuggestionCard.jsx'
 
@@ -63,7 +63,7 @@ export function ControlRoom() {
     <div className="cr-layout">
       <div className="cr-board-scroll"><div className="cr-board">{columns.map((column) => <UnitColumn key={column.unit} column={column} />)}</div></div>
       <aside className="cr-rail"><h2>Suggestions</h2>{state.pending.length ? state.pending.map((item) => <SuggestionCard key={item.sid} suggestion={item} runId={runId} time={state.time ?? 0} />) : <p className="cr-muted">No pending suggestions</p>}
-        <section className="cr-recent"><h2>Recent suggestions</h2>{state.recentSuggestions.slice(-20).reverse().map((item, index) => <div className="cr-recent-item" key={item.sid ?? index}><strong>{item.move?.kind ? item.move.kind.replaceAll('_', ' ') : 'Suggestion'}</strong><span className={item.status === 'expired' ? 'cr-muted' : ''}>{item.status === 'expired' ? 'expired, not applied' : item.status}</span></div>)}</section>
+        <section className="cr-recent"><h2>Recent suggestions</h2>{state.recentSuggestions.slice(-20).reverse().map((item, index) => <div className="cr-recent-item" key={item.sid ?? index}><strong>{item.move?.kind ? moveTitle(item.move.kind) : 'Suggestion'}</strong><span className={item.status === 'expired' ? 'cr-muted' : ''}>{item.status === 'expired' ? 'expired, not applied' : item.status}</span>{item.rejected_reason && <small className="cr-error">{item.rejected_reason}</small>}</div>)}</section>
       </aside>
     </div>
   </div>

@@ -162,8 +162,9 @@ class Timing:
 
 @dataclass(frozen=True)
 class Sim:
-    days: int = 3  # [A] Benchmark run duration (§6.2).
+    days: int = 3  # [A] Measured benchmark duration after warm-up (§6.2).
     warmup_min: int = 1440  # [A] Warm-up duration (§6.2).
+    drain_max_min: int = 2880  # [A] Max post-arrival drain to let cohort complete.
 
 
 @dataclass(frozen=True)

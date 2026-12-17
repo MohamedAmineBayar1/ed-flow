@@ -58,3 +58,21 @@ def test_worker_uses_given_config():
     small = _worker("normal_weekday", 1, "fixed", cfg)
     default = _worker("normal_weekday", 1, "fixed", dataclasses.replace(base, sim=cfg.sim))
     assert small["n_patients"] < default["n_patients"]
+
+
+def test_means_use_only_paired_seeds(tmp_path, monkeypatch):
+    import edflow.benchmark as bench
+    values = {(1, "fixed"): 10.0, (1, "agents"): 8.0, (2, "fixed"): 100.0, (2, "agents"): None,
+              (3, "fixed"): 20.0, (3, "agents"): 18.0}
+
+    def fake_worker(scenario_key, seed, policy_name, cfg):
+        return {"scenario": scenario_key, "seed": seed, "policy": policy_name,
+                "metrics": {"door_to_doctor_mean": values[(seed, policy_name)]}, "n_patients": 1}
+
+    monkeypatch.setattr(bench, "_worker", fake_worker)
+    summary = run_benchmark(["normal_weekday"], [1, 2, 3], EDConfig.default(), tmp_path, workers=1)
+    metric = summary["scenarios"]["normal_weekday"]["metrics"]["door_to_doctor_mean"]
+    assert metric["n"] == 2
+    assert metric["fixed"]["mean"] == 15.0  # seed 2 dropped: agents value missing
+    assert metric["agents"]["mean"] == 13.0
+    assert metric["diff"]["mean"] == -2.0

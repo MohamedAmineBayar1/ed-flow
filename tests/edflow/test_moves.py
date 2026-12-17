@@ -156,3 +156,30 @@ def test_l1_reclaims_lent_sauv_bed_immediately():
     assert sauv_start == arrival_time
     assert "SAUV->UHCD" not in sim.snapshot().lent
     assert sim.snapshot().hallway
+
+
+def test_reclaimed_sauv_bed_goes_to_the_l1_not_a_waiting_l2():
+    base = EDConfig.default()
+    cfg = dataclasses.replace(base,
+        capacities=dataclasses.replace(base.capacities, sauv=2, uhcd=1),
+        durations=dataclasses.replace(base.durations, sauv=(300, 300, 300)))
+    scenario = dataclasses.replace(SCENARIOS["normal_weekday"], arrival_multiplier=0,
+                                   ward_release_multiplier=0)
+    sim = EDSimulation(cfg, scenario, ReclaimPolicy(cfg), 17)
+    sim.add_patient(patient(41, 0, Level.L2, outcome="home"))
+    sim.add_patient(patient(42, 0, Level.L3A, outcome="uhcd"))
+    sim.add_patient(patient(43, 0, Level.L3A, outcome="uhcd"))
+    for minute in range(1, 301):
+        sim.step(float(minute))
+        if len(sim.beds["UHCD"].holders) == 1 and sim.beds["UHCD"].waiting and sim.beds["SAUV"].used == 1:
+            break
+    assert sim.apply_move(Move("lend_bed", params={"from": "SAUV", "to": "UHCD"})) == (True, "")
+    # An L2 now waits for the only SAUV bed (held by 41) when the L1 arrives and reclaims the lent bed.
+    sim.add_patient(patient(45, sim.now, Level.L2, outcome="home"))
+    sim.step(sim.now + 30)
+    assert 45 in sim.beds["SAUV"].waiting
+    arrival_time = sim.now
+    sim.add_patient(patient(44, arrival_time, Level.L1, stable=False))
+    sim.step(arrival_time + 0.001)
+    assert 44 in sim.beds["SAUV"].holders
+    assert 45 not in sim.beds["SAUV"].holders

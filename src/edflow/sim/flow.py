@@ -53,8 +53,12 @@ def acquire(sim, pid: int, pool, stage: str, priority=None, held: tuple = ()):
     at their patience deadline: the request is withdrawn, every place in `held`
     ((unit, pool) pairs) is released, and False is returned.
     """
+    req = None
     if pool.name == "SAUV" and sim.records[pid].patient.level is Level.L1 and pool.used >= pool.capacity:
         if ("SAUV", "UHCD") in sim._lent:
+            # Queue the L1 request before reclaiming capacity so _serve() cannot grant the
+            # reclaimed bed to a lower-priority waiter.
+            req = pool.request(pid, priority or sim.priority_fn)
             sim._lent.remove(("SAUV", "UHCD"))
             sim.set_unit_capacity("SAUV", pool.capacity + 1)
             sim.set_unit_capacity("UHCD", sim.beds["UHCD"].capacity - 1)
@@ -69,7 +73,8 @@ def acquire(sim, pid: int, pool, stage: str, priority=None, held: tuple = ()):
                 sim._uhcd_hallway.add(displaced)
                 sim._hallway_requests[displaced] = sim.beds["UHCD"].request(displaced, lambda _pid: float("inf"))
             sim.emit("bed_reclaimed", pid, direction="SAUV->UHCD")
-    req = pool.request(pid, priority or sim.priority_fn)
+    if req is None:
+        req = pool.request(pid, priority or sim.priority_fn)
     if req.triggered:
         return True
     sim.set_stage(pid, stage, pool.name)

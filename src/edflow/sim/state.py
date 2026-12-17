@@ -18,6 +18,7 @@ class WaitingInfo:
     simple_case: bool
     over_target: bool  # not yet seen by a doctor and past the FRENCH target
     unit: str | None = None
+    needs_stretcher: bool = False
 
 
 @dataclass(frozen=True)

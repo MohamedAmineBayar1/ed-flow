@@ -36,9 +36,10 @@ export function columnItems(queue = [], occupancy = {}) {
 
 export function moveTitle(kind = '') {
   const known = {
-    open_extra_triage_post: 'Open extra triage post', extra_triage_post: 'Open extra triage post',
-    team_triage: 'Start team triage', move_boarders: 'Move boarders to ward overflow',
-    open_fast_track: 'Open fast track', redirect_to_fast_track: 'Redirect to fast track',
+    open_triage_post: 'Open extra triage post', close_triage_post: 'Close extra triage post',
+    team_triage_on: 'Start team triage', team_triage_off: 'Stop team triage',
+    to_fast_track: 'Move to fast track', move_boarders: 'Move boarders to ward overflow',
+    lend_bed: 'Lend bed', return_bed: 'Return bed',
   }
   if (known[kind]) return known[kind]
   return String(kind).replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase())

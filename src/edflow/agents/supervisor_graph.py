@@ -5,6 +5,7 @@ from dataclasses import replace
 from langgraph.graph import END, StateGraph
 
 from edflow.agents.guardrails import check_move
+from edflow.agents.scoring import fast_track_eligible
 from edflow.model.triage import Level, TARGET_MIN
 from edflow.params import EDConfig
 from edflow.sim.state import EDState, Move
@@ -46,7 +47,7 @@ def build_supervisor_graph(cfg: EDConfig, explainer=None):
             proposals.append(Move("close_triage_post", reason=f"Triage load is calm ({e.arrivals_last_hour} arrivals; threshold {p.triage_rate_trigger * max(0, triage_cap - 1)}), delay {e.triage_delay_recent:.1f} min, and post held for {e.now-post_opened_at:.1f} min.", triggers=("triage_calm",)))
         waiting_doc = [w for w in e.waiting if w.unit in ("BOX", "DOCTORS")]
         ft_free = max(0, e.occupancy.get("FAST_TRACK", (0, 0))[1] - e.occupancy.get("FAST_TRACK", (0, 0))[0])
-        eligible = sorted((w for w in waiting_doc if w.unit == "BOX" and (w.level is Level.L5 or (w.level is Level.L4 and w.simple_case))), key=lambda w: w.waited, reverse=True)
+        eligible = sorted((w for w in waiting_doc if w.unit == "BOX" and fast_track_eligible(w.level, w.simple_case, w.needs_stretcher)), key=lambda w: w.waited, reverse=True)
         if len(waiting_doc) >= p.fast_track_waiting_threshold and ft_free and eligible:
             ids = tuple(w.id for w in eligible[:ft_free]); fired.append("waiting_room")
             proposals.append(Move("to_fast_track", ids, reason=f"{len(waiting_doc)} wait for doctors (threshold {p.fast_track_waiting_threshold}); fast track has {ft_free} free rooms.", triggers=("waiting_room",)))

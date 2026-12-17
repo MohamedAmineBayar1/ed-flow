@@ -1,5 +1,6 @@
 """Pure checks for patient decisions and supervisor moves."""
 
+from edflow.agents.scoring import fast_track_eligible
 from edflow.model.patient import Patient
 from edflow.model.triage import Level
 from edflow.params import EDConfig, Scoring
@@ -12,7 +13,7 @@ def check_decision(p: Patient, d: PatientDecision, s: EDState, *, cfg: Scoring |
         return False, "L1 must go to SAUV"
     if p.level not in (Level.L1, Level.L2) and d.score > cfg.cap_below_l2:
         return False, "cannot overtake L1/L2"
-    if d.placement == "FAST_TRACK" and not (p.level is Level.L5 or (p.level is Level.L4 and p.simple_case)):
+    if d.placement == "FAST_TRACK" and not fast_track_eligible(p.level, p.simple_case, p.needs_stretcher):
         return False, "fast track only for L4-L5"
     if d.placement == "UHCD" and not p.stable:
         return False, "UHCD accepts stable patients only"
@@ -38,7 +39,7 @@ def check_move(m: Move, s: EDState, records) -> tuple[bool, str]:
         if m.kind == "to_fast_track":
             for pid in ids:
                 p = records[pid].patient
-                if not (p.level is Level.L5 or p.level is Level.L4 and p.simple_case):
+                if not fast_track_eligible(p.level, p.simple_case, p.needs_stretcher):
                     return False, "fast track only for L4-L5"
         elif s.occupancy.get("WARD_OVERFLOW", (0, 0))[0] + len(ids) > s.occupancy.get("WARD_OVERFLOW", (0, 0))[1]:
             return False, "no overflow capacity"

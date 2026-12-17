@@ -5,7 +5,7 @@ from typing import TypedDict, Callable
 from langgraph.graph import END, StateGraph
 
 from edflow.agents.guardrails import check_decision
-from edflow.agents.scoring import priority_score
+from edflow.agents.scoring import fast_track_eligible as _fast_track_eligible, priority_score
 from edflow.model.patient import Patient
 from edflow.model.triage import Level
 from edflow.params import EDConfig
@@ -25,7 +25,7 @@ class PatientGraphState(TypedDict, total=False):
 
 
 def fast_track_eligible(p: Patient) -> bool:
-    return p.level is Level.L5 or (p.level is Level.L4 and p.simple_case and not p.needs_stretcher)
+    return _fast_track_eligible(p.level, p.simple_case, p.needs_stretcher)
 
 
 def has_free(s: EDState, unit: str) -> bool:
@@ -55,7 +55,7 @@ def build_patient_graph(cfg: EDConfig, routing: Callable | None = None, fixed_po
             unit, reason = (("SAUV", f"level 3A unstable: SAUV available above L1 reserve {sauv_reserve}")
                             if sauv_free > sauv_reserve else
                             ("BOX", "level 3A unstable: SAUV beds reserved for L1"))
-        elif level is Level.L5 or (level is Level.L4 and p.simple_case and not p.needs_stretcher):
+        elif fast_track_eligible(p):
             ft_waiting = sum(w.stage == "fast_track" for w in s.waiting)
             if (level is Level.L4 and ft_waiting >= cfg.supervisor.fast_track_waiting_threshold
                     and has_free(s, "BOX")):
