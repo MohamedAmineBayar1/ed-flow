@@ -1,8 +1,49 @@
 # ED Flow
 
+![Python 3.13](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)
+![LangGraph](https://img.shields.io/badge/LangGraph-multi--agent-1C3C3C)
+![SimPy](https://img.shields.io/badge/SimPy-discrete--event-4B8BBE)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
+![React](https://img.shields.io/badge/React_19-20232A?logo=react&logoColor=61DAFB)
+
 A discrete-event simulation of an emergency department (ED), with a LangGraph multi-agent policy that routes patients and adjusts staffing in real time. The project compares that policy against fixed rules on 15 scenarios, and ships a web app to watch both side by side or to supervise the agents live.
 
-Headline result (reporting seeds 101–130, normal weekday): mean door-to-doctor wait 28.2 → 23.3 min (−15.7% ± 2.8), door-to-triage 9.6 → 4.8 min (−49.0% ± 3.1), critical patients seen within target 70% → 86%. Time-to-triage improves significantly in all 15 scenarios and wait time in 14. The agents add no staff, but they do use 4 ward-overflow beds that the fixed rules never use. Full tables, definitions, side effects and limits are in [docs/results.md](docs/results.md).
+![Simulation Lab: fixed rules and AI agents run the same flu-surge patients side by side](docs/images/simulation-lab.png)
+
+## Results
+
+Paired benchmark: 15 scenarios × 30 reporting seeds × 2 policies, with both policies seeing identical patients for each seed. "±" is the 95% confidence interval.
+
+| Normal weekday | Fixed rules | AI agents | Change |
+|---|---|---|---|
+| Door-to-doctor wait | 28.2 min | 23.3 min | **−15.7% ± 2.8** |
+| Door-to-triage | 9.6 min | 4.8 min | **−49.0% ± 3.1** |
+| Critical patients (levels 1–2) seen within target | 70.0% | 86.2% | **+16.2 pts ± 2.6** |
+
+| Scenario | Door-to-doctor wait | Door-to-triage |
+|---|---|---|
+| Morning peak | 43.0 → 33.8 min (−17.5%) | 12.3 → 5.0 min (−58.1%) |
+| Large mass casualty | 49.8 → 32.3 min (−31.7%) | 10.3 → 5.5 min (−45.0%) |
+| Heat wave | 297.4 → 78.4 min (−52.8%) | 16.2 → 5.2 min (−66.5%) |
+| Flu surge | 648.7 → 144.0 min (−68.5%) | 31.7 → 5.8 min (−81.0%) |
+| Triage absence | 84.1 → 24.7 min (−70.5%) | 63.5 → 6.3 min (−89.9%) |
+
+- Time-to-triage improves significantly in **15/15** scenarios, and door-to-doctor wait in **14/15** (staff sickness is not significant).
+- The gain is 3–19% under ordinary load and 32–86% in the 7 overload scenarios.
+- **Fair comparison.** The agents add no staff: an extra triage post takes a nurse out of a box. They do use 4 ward-overflow beds that the fixed rules never use, and much of the gain in the bed-block scenarios comes from those beds.
+- In the 3 bed-block scenarios the ED gridlocks under both policies, so those waits are lower bounds.
+
+All 15 scenarios, definitions, side effects (LWBS, boarding, length of stay) and limits are in [docs/results.md](docs/results.md).
+
+## Screenshots
+
+**Control Room**: one live ED where the supervisor agent only suggests moves, and staff accept or reject each one before it expires.
+
+![Control Room with a pending "open extra triage post" suggestion](docs/images/control-room.png)
+
+**Benchmark report**: every scenario with fixed-rules and agent results, the paired change and its confidence interval.
+
+![Benchmark report table](docs/images/benchmark-report.png)
 
 ## The ED model
 

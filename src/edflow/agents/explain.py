@@ -42,16 +42,21 @@ class Explainer:
         ids = payload.get("patient_ids", [])
         id_text = ", ".join(map(str, ids)) or "no patients"
         params = payload.get("params") or {}
+
+        def why(default):
+            # Reasons often end with their own full stop; the templates add one.
+            return str(payload.get("reason") or default).rstrip(". ")
+
         templates = {
             "to_fast_track": f"Waiting room at {payload.get('waiting', payload.get('waiting_count', 'unknown'))} patients and fast track free: {id_text} sent to fast track.",
-            "move_boarders": f"Moved patients {id_text} to ward overflow because {payload.get('reason', 'boarding pressure') }.",
-            "open_triage_post": f"Opened an extra triage post because {payload.get('reason', 'triage demand increased')}.",
-            "close_triage_post": f"Closed an extra triage post because {payload.get('reason', 'triage demand eased')}.",
-            "team_triage_on": f"Started team triage because {payload.get('reason', 'doctor delays exceeded targets')}.",
-            "team_triage_off": f"Stopped team triage because {payload.get('reason', 'doctor delays returned within targets')}.",
-            "lend_bed": f"Lent a bed from {params.get('from', 'SAUV')} to {params.get('to', 'UHCD')} because {payload.get('reason', 'capacity required')}.",
-            "return_bed": f"Returned the bed ({params.get('direction', 'SAUV to UHCD')}) because {payload.get('reason', 'capacity is available')}.",
-            "placement": f"Patient {payload.get('patient_id', 'unknown')} (level {payload.get('level', 'unknown')}) placed in {payload.get('placement', 'an appropriate unit')} with priority score {payload.get('score', 'unknown')}: {payload.get('reason', 'routing decision')}.",
+            "move_boarders": f"Moved patients {id_text} to ward overflow because {why('boarding pressure')}.",
+            "open_triage_post": f"Opened an extra triage post because {why('triage demand increased')}.",
+            "close_triage_post": f"Closed an extra triage post because {why('triage demand eased')}.",
+            "team_triage_on": f"Started team triage because {why('doctor delays exceeded targets')}.",
+            "team_triage_off": f"Stopped team triage because {why('doctor delays returned within targets')}.",
+            "lend_bed": f"Lent a bed from {params.get('from', 'SAUV')} to {params.get('to', 'UHCD')} because {why('capacity required')}.",
+            "return_bed": f"Returned the bed ({params.get('direction', 'SAUV to UHCD')}) because {why('capacity is available')}.",
+            "placement": f"Patient {payload.get('patient_id', 'unknown')} (level {payload.get('level', 'unknown')}) placed in {payload.get('placement', 'an appropriate unit')} with priority score {payload.get('score', 'unknown')}: {why('routing decision')}.",
         }
         return templates.get(kind, payload.get("reason") or f"{kind} applied.")
 

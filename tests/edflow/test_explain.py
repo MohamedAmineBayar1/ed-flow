@@ -62,3 +62,11 @@ def test_supervisor_graph_optional_explain(tmp_path):
     assert set(policy.supervisor_graph.nodes) - {"__start__"} == {"observe", "detect", "propose", "guardrail"}
     explained = AgentPolicy(EDConfig.default(), explainer=Explainer(tmp_path / "cache.jsonl"))
     assert "explain" in explained.supervisor_graph.nodes
+
+
+def test_template_does_not_double_the_full_stop(tmp_path):
+    text = Explainer(tmp_path / "cache.jsonl").explain(
+        "open_triage_post", {"reason": "Triage delay exceeded threshold (45.3 min)."}
+    )
+    assert text.endswith("(45.3 min).")
+    assert ".." not in text
