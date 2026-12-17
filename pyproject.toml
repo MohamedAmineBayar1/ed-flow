@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "edflow"
+version = "0.1.0"
+requires-python = ">=3.13"
+dependencies = [
+    "simpy>=4.1",
+    "langgraph>=1.0",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "pydantic>=2.7",
+    "python-dotenv",
+    "numpy",
+]
+
+[project.optional-dependencies]
+llm = ["google-genai"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["edflow*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests/edflow"]
+markers = ["slow: long simulation tests (run with -m slow or -m \"\")"]
+addopts = "-m \"not slow\""
