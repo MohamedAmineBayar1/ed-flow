@@ -2,7 +2,7 @@
 
 A discrete-event simulation of an emergency department (ED), with a LangGraph multi-agent policy that routes patients and adjusts staffing in real time. The project compares that policy against fixed rules on 15 scenarios, and ships a web app to watch both side by side or to supervise the agents live.
 
-Headline result (reporting seeds 101–130, normal weekday): mean door-to-doctor wait 28.0 → 23.1 min (−15.0% ± 3.6), door-to-triage 9.5 → 4.8 min (−47.1% ± 3.7). Both improvements are significant in all 15 scenarios. Full tables, definitions and limits are in [docs/results.md](docs/results.md).
+Headline result (reporting seeds 101–130, normal weekday): mean door-to-doctor wait 28.2 → 23.3 min (−15.7% ± 2.8), door-to-triage 9.6 → 4.8 min (−49.0% ± 3.1), critical patients seen within target 70% → 86%. Time-to-triage improves significantly in all 15 scenarios and wait time in 14. The agents add no staff, but they do use 4 ward-overflow beds that the fixed rules never use. Full tables, definitions, side effects and limits are in [docs/results.md](docs/results.md).
 
 ## The ED model
 
@@ -31,7 +31,7 @@ Per patient (on arrival)                      Supervisor (every 5 min and on eve
   - move eligible patients to fast track;
   - move boarders to the ward overflow area;
   - lend beds between units, and take them back for level-1 patients.
-- **Guardrails** check every decision and move: capacity, a reserve of 2 SAUV beds for level-1 patients, minimum hold times to avoid flapping, and no extra staff beyond the flex pool.
+- **Guardrails** check every decision and move: capacity, level 1 only to SAUV, fast track only for level 5 or simple level 4 without a stretcher, stable patients only in UHCD, minimum hold times to avoid flapping, and no extra staff beyond the flex pool. Routing also tries to keep 2 SAUV beds free for level-1 patients.
 - **Explanations** (optional): with a Gemini API key and `EDFLOW_USE_LLM=1`, the explain node rewrites each decision as a short sentence; without a key, built-in templates are used. Explanations never change a decision.
 
 ## Run it
@@ -65,7 +65,7 @@ The app has three pages:
 python -m edflow.benchmark --seeds reporting --scenarios all --days 3
 ```
 
-This runs 15 scenarios × 30 seeds × 2 policies (about 15 minutes on 8 cores) and writes `results/benchmark/summary.json`, `summary.csv` and `runs.jsonl`. It refuses to run the reporting seeds on a modified git tree, and records the commit and a hash of all parameters in the output. Use `--seeds tuning` (seeds 1–20) while changing the policy; the reporting seeds are kept for the final numbers.
+Each run is a 1-day warm-up, 3 measured days of arrivals, then a drain of up to 48 h with no new arrivals so the measured patients can finish. This runs 15 scenarios × 30 seeds × 2 policies (about 16 minutes on 8 cores) and writes `results/benchmark/summary.json`, `summary.csv` and `runs.jsonl`. It refuses to run the reporting seeds on a modified git tree, and records the commit and a hash of all parameters in the output. Use `--seeds tuning` (seeds 1–20) while changing the policy; the reporting seeds are kept for the final numbers.
 
 ## Tests
 
