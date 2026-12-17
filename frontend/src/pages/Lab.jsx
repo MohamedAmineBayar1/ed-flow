@@ -76,7 +76,7 @@ export default function Lab() {
     <ScenarioPicker scenarios={scenarios} selected={scenario} onSelect={setScenario} seed={seed} onSeed={setSeed} speed={speed} onSpeed={changeSpeed} onRun={startRun} onToggle={togglePause} onBatch={runBatch} running={Boolean(runId)} paused={state.paused} finished={state.finished} batching={batching}/>
     <div className="lab-main">
       {error && <div className="lab-alert" role="alert">{error}</div>}
-      {state.finished && <div className="finished-banner">Run finished (3 simulated days)</div>}
+      {state.finished && <div className="finished-banner">Run finished (1 warm-up day + 3 measured days)</div>}
       <section className="kpi-grid">{metricSpecs.map(([key, label, formatter, lower]) => {
         if (aggregate?.[key]) {
           const metric = aggregate[key]; const f = metric.fixed; const a = metric.agents

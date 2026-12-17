@@ -118,7 +118,7 @@ class LabRun(_BaseRun):
     def tick(self, sim_minutes):
         with self.lock:
             events_fixed, events_agents = [], []
-            finished_at = self.config.sim.days * 1440
+            finished_at = self.config.sim.warmup_min + self.config.sim.days * 1440  # warm-up + measured days, as in benchmarks
             if not self.paused and self.t < finished_at:
                 target = min(finished_at, self.t + max(0.0, float(sim_minutes)))
                 events_fixed = self.fixed.step(target)
@@ -177,7 +177,7 @@ class ControlRun(_BaseRun):
         with self.lock:
             # Events emitted between ticks (decisions, expiries) are collected by sim.step below.
             events = []
-            finished_at = self.config.sim.days * 1440
+            finished_at = self.config.sim.warmup_min + self.config.sim.days * 1440  # warm-up + measured days, as in benchmarks
             if not self.paused and self.t < finished_at:
                 new = self.sim.step(min(finished_at, self.t + max(0.0, float(sim_minutes))))
                 events.extend(new)

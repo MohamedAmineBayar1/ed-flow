@@ -41,9 +41,9 @@ def test_pause_stops_time_and_lab_finished_flag():
     run.pause()
     assert run.tick(60)["t"] == 0
     run.resume()
-    payload = run.tick(4320)
+    payload = run.tick(5760)  # 1440 warm-up + 3 measured days
     assert payload["finished"] is True
-    assert run.tick(60)["t"] == 4320
+    assert run.tick(60)["t"] == 5760
 
 
 def test_lab_set_speed_bounds():
